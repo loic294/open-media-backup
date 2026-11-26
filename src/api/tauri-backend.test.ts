@@ -30,6 +30,19 @@ describe("jpegBytes", () => {
       sourceId: "s1",
       method: "quick_format",
       verifyBeforeWipe: verify ?? true,
+      bypassBackupChecks: false,
+    });
+  });
+
+  it("passes the backup-check bypass independently of verification", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { tauriBackend } = await import("./tauri-backend");
+    await tauriBackend.wipe("s1", "delete_files", true, true);
+    expect(invoke).toHaveBeenLastCalledWith("wipe", {
+      sourceId: "s1",
+      method: "delete_files",
+      verifyBeforeWipe: true,
+      bypassBackupChecks: true,
     });
   });
 });

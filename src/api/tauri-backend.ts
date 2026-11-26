@@ -112,7 +112,8 @@ export const tauriBackend: Backend = {
   },
 
   planWipe: (sourceId) => invoke("plan_wipe", { sourceId }),
-  wipe: (sourceId, method, verifyBeforeWipe = true) => invoke("wipe", { sourceId, method, verifyBeforeWipe }),
+  wipe: (sourceId, method, verifyBeforeWipe = true, bypassBackupChecks = false) =>
+    invoke("wipe", { sourceId, method, verifyBeforeWipe, bypassBackupChecks }),
   markSourceManuallyWiped: (sourceId) => invoke("mark_source_manually_wiped", { sourceId }),
 
   syncStatus: () => invoke("sync_status"),

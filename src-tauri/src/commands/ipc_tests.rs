@@ -701,6 +701,59 @@ fn corrupted_copy_is_flagged_and_card_not_wipeable() {
     assert!(card.path().join("DCIM/A.JPG").exists());
 }
 
+#[test]
+fn project_free_wipe_ipc_requires_both_explicit_bypasses_for_unknown_files() {
+    let ui = Ui::start();
+    let card = tempfile::tempdir().unwrap();
+    write(card.path(), "DCIM/UNKNOWN.JPG", b"never backed up");
+    ui.ok(
+        "register_device",
+        json!({
+            "mountPath": card.path().to_str().unwrap(),
+            "device": { "id": "card", "name": "Card", "role": "original", "kind": "sd_card" }
+        }),
+    );
+    ui.save(
+        "space",
+        json!({ "id": "sp", "name": "S", "final_copies_required": 2 }),
+    );
+    ui.save(
+        "source",
+        json!({
+            "id": "src", "space_id": "sp", "device_id": "card",
+            "path_template": "DCIM", "offer_wipe": true
+        }),
+    );
+    let plan = ui.ok("plan_wipe", json!({ "sourceId": "src" }));
+    assert_eq!(plan["eligible"], false);
+    assert_eq!(plan["bypass_allowed"], true);
+    assert!(ui
+        .call(
+            "wipe",
+            json!({
+                "sourceId": "src", "method": "delete_files", "verifyBeforeWipe": false
+            })
+        )
+        .is_err());
+    ui.ok(
+        "wipe",
+        json!({
+            "sourceId": "src", "method": "delete_files", "bypassBackupChecks": true
+        }),
+    );
+    ui.wait_idle();
+    assert!(card.path().join("DCIM/UNKNOWN.JPG").exists());
+    ui.ok(
+        "wipe",
+        json!({
+            "sourceId": "src", "method": "delete_files",
+            "verifyBeforeWipe": false, "bypassBackupChecks": true
+        }),
+    );
+    ui.wait_idle();
+    assert!(!card.path().join("DCIM/UNKNOWN.JPG").exists());
+}
+
 /// Thumbnails come back as raw JPEG bytes over IPC (what `tauri-backend.ts` turns into a blob URL).
 #[test]
 fn thumbnail_returns_jpeg_bytes_over_ipc() {

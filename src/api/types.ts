@@ -609,6 +609,7 @@ export interface WipePlan {
   ignored: number;
   copies: { device_id: string; device_name: string; verified: number; total: number }[];
   eligible: boolean;
+  bypass_allowed: boolean;
   reason: string | null;
 }
 

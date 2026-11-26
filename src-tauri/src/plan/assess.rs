@@ -108,6 +108,8 @@ impl FinalSet {
 /// Everything known about one source: its files and how many safe copies they have.
 pub struct SourceAssessment {
     pub status: SourceStatus,
+    /// Device and configuration failures that a backup-check bypass cannot override.
+    pub wipe_blocking_reason: Option<String>,
     pub root: Option<PathBuf>,
     /// Source folder relative to the device root.
     pub folder: String,
@@ -174,6 +176,7 @@ pub fn assess_workspace_source(
         Vec::new()
     };
     let mut assessment = SourceAssessment {
+        wipe_blocking_reason: None,
         status: SourceStatus {
             source_id: source.id.clone(),
             available: root.is_some(),
@@ -405,7 +408,7 @@ fn apply_safety(
                 .any(|reason| reason.starts_with("File identity is not verified"))
     });
     let enough = all_excluded || report.safe_copies as u32 >= space.final_copies_required;
-    let blocking_reason = if let Some(error) = group_error {
+    let wipe_blocking_reason = if let Some(error) = group_error {
         Some(error.to_owned())
     } else if let Some(error) = &assessment.path_error {
         Some(error.clone())
@@ -415,6 +418,11 @@ fn apply_safety(
         Some("No files".into())
     } else if device.role == DeviceRole::Final {
         Some("Final devices are never wiped".into())
+    } else {
+        None
+    };
+    let blocking_reason = if wipe_blocking_reason.is_some() {
+        wipe_blocking_reason.clone()
     } else if device.role == DeviceRole::Temporary && !all_excluded && report.final_safe_copies == 0
     {
         Some("Needs a final destination".into())
@@ -434,6 +442,7 @@ fn apply_safety(
         None
     };
     assessment.status.safe_copies = report.safe_copies;
+    assessment.wipe_blocking_reason = wipe_blocking_reason;
     assessment.status.wipe_eligible = blocking_reason.is_none() && source.offer_wipe;
     assessment.status.blocking_reason = blocking_reason;
     assessment.device_files = report.files.clone();

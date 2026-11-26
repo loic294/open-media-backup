@@ -11,36 +11,58 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WipeMethod {
-    /// Deletes only files with enough verified copies, keeping folders and unknown files.
+    /// Deletes eligible source files, or all non-excluded source files with a backup-check bypass.
     DeleteFiles,
     /// Erases the whole volume (exFAT) and re-writes the device marker.
     QuickFormat,
 }
 
-/// Wipes an eligible device, optionally re-verifying source hashes before any deletion.
+#[derive(Debug, Clone, Copy)]
+pub struct WipeOptions {
+    pub verify_before_wipe: bool,
+    pub bypass_backup_checks: bool,
+}
+
+impl From<bool> for WipeOptions {
+    fn from(verify_before_wipe: bool) -> Self {
+        Self {
+            verify_before_wipe,
+            bypass_backup_checks: false,
+        }
+    }
+}
+
+/// Wipes a protected source, applying the explicit backup and hash-check choices.
 pub fn wipe(
     store: &Store,
     resolver: &dyn RootResolver,
     project_id: &str,
     source_id: &str,
     method: WipeMethod,
-    verify_before_wipe: bool,
+    options: impl Into<WipeOptions>,
     handle: &JobHandle,
 ) -> Result<(), String> {
+    let WipeOptions {
+        verify_before_wipe,
+        bypass_backup_checks,
+    } = options.into();
     let Assessed {
         device,
         catalog,
         assessment,
         source,
     } = assess(store, resolver, project_id, source_id)?;
-    if !assessment.status.wipe_eligible || !source.offer_wipe {
+    if let Some(reason) = &assessment.wipe_blocking_reason {
+        return Err(reason.clone());
+    }
+    if !source.offer_wipe || (!bypass_backup_checks && !assessment.status.wipe_eligible) {
         return Err(assessment
             .status
             .blocking_reason
             .unwrap_or_else(|| "Wiping is disabled for this source".into()));
     }
     let root = assessment.root.clone().ok_or("device is not connected")?;
-    let known: Vec<(String, String)> = assessment
+    let known: Vec<(String, Option<String>)> = assessment
         .known
         .iter()
         .filter(|(rel, _)| {
@@ -49,8 +71,15 @@ pub fn wipe(
                     && file.state != crate::plan::SafeCopyState::Excluded
             })
         })
-        .filter_map(|(rel, id)| Some((assessment.device_path(rel), id.clone()?)))
+        .filter(|(_, id)| bypass_backup_checks || id.is_some())
+        .map(|(rel, id)| (assessment.device_path(rel), id.clone()))
         .collect();
+    if verify_before_wipe && known.iter().any(|(_, id)| id.is_none()) {
+        return Err(
+            "Some files have no verified identity. Disable file verification explicitly to wipe them."
+                .into(),
+        );
+    }
     handle.update(|j| {
         j.label = format!("Wipe {}", device.name);
         j.files_total = known.len();
@@ -68,13 +97,21 @@ pub fn wipe(
             j.warnings
                 .push("File contents were not re-verified before wiping.".into());
         }
+        if bypass_backup_checks {
+            j.warnings.push(
+                "Backup-eligibility checks were bypassed; files may not be backed up.".into(),
+            );
+        }
     });
 
     for (path, id) in known.iter().filter(|_| verify_before_wipe) {
         handle.checkpoint().map_err(|_| "cancelled".to_string())?;
         handle.update(|j| j.current_file = Some(path.clone()));
         let record = catalog
-            .record(id)
+            .record(
+                id.as_deref()
+                    .ok_or_else(|| format!("{path}: missing file identity"))?,
+            )
             .ok_or_else(|| format!("{path}: missing catalog record"))?;
         let actual = hash_file(&join_relative(&root, path), record.hash_algo, |n| {
             handle.add_bytes(n);
@@ -96,17 +133,21 @@ pub fn wipe(
 
     let removed: Vec<FileCopy> = match method {
         WipeMethod::DeleteFiles => {
-            let mut removed = Vec::new();
-            for (path, id) in &known {
+            for (path, _) in &known {
                 std::fs::remove_file(join_relative(&root, path))
                     .map_err(|e| format!("{path}: {e}"))?;
-                removed.push(mark_removed(id, &device.id, path));
                 if !verify_before_wipe {
                     handle.update(|j| j.files_done += 1);
                 }
             }
             let _ = remove_backup_folder(&root);
-            removed
+            let deleted_paths: std::collections::HashSet<_> =
+                known.iter().map(|(path, _)| path.as_str()).collect();
+            catalog
+                .copies_under(&device.id, "")
+                .filter(|copy| deleted_paths.contains(copy.path.as_str()))
+                .map(|copy| mark_removed(&copy.file_id, &device.id, &copy.path))
+                .collect()
         }
         WipeMethod::QuickFormat => {
             let formatted = quick_format(&root, &device)?;

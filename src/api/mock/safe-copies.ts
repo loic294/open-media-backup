@@ -13,6 +13,7 @@ export function mockSafeCopyDetails(
   counts: Counts,
   offline: Set<string>,
   safeSkipCounts: Record<string, number> = {},
+  bypassBackupChecks = false,
 ): SourceSafeCopyDetails {
   const source = snapshot.sources.find((item) => item.id === sourceId);
   const space = snapshot.spaces.find((item) => item.id === context.spaceId);
@@ -176,7 +177,7 @@ export function mockSafeCopyDetails(
         ? "No files"
         : device.role === "final"
           ? "Final devices are never wiped"
-          : required.length === 0
+          : required.length === 0 || bypassBackupChecks
             ? null
             : device.role === "temporary" &&
                 required.some((item) => !item.keys.some((key) => targets.get(key)!.role === "final"))

@@ -12,6 +12,7 @@ pub struct WipePlan {
     pub ignored: usize,
     pub copies: Vec<DeviceCopies>,
     pub eligible: bool,
+    pub bypass_allowed: bool,
     pub reason: Option<String>,
 }
 
@@ -102,6 +103,7 @@ pub fn plan_wipe(
         ignored: assessment.report.ignored,
         copies: assessment.report.copies,
         eligible: reason.is_none(),
+        bypass_allowed: assessment.wipe_blocking_reason.is_none() && source.offer_wipe,
         reason,
     })
 }
@@ -119,20 +121,8 @@ pub fn wipe_workspace(
     resolver: &dyn RootResolver,
     source_id: &str,
     method: super::WipeMethod,
-    verify_before_wipe: bool,
+    options: impl Into<super::WipeOptions>,
     handle: &crate::transfer::JobHandle,
 ) -> Result<(), String> {
-    let plan = plan_workspace_wipe(store, resolver, source_id)?;
-    if let Some(reason) = plan.reason {
-        return Err(reason);
-    }
-    super::run::wipe(
-        store,
-        resolver,
-        "",
-        source_id,
-        method,
-        verify_before_wipe,
-        handle,
-    )
+    super::run::wipe(store, resolver, "", source_id, method, options, handle)
 }

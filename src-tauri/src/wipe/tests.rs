@@ -578,6 +578,181 @@ fn skipping_verification_cannot_bypass_backup_eligibility_for_either_method() {
 }
 
 #[test]
+fn bypassing_backup_checks_is_independent_of_hash_verification() {
+    let fx = backed_up();
+    let mut space = fx.space.clone();
+    space.final_copies_required = 2;
+    fx.store.put(&space).unwrap();
+    fx.store
+        .delete(crate::domain::EntityKind::Project, "project")
+        .unwrap();
+    let plan = plan_workspace_wipe(&fx.store, &fx.resolver, "src").unwrap();
+    assert!(!plan.eligible);
+    assert!(plan.bypass_allowed);
+    fx.write_card_file("DCIM/B.JPG", b"x");
+    let options = WipeOptions {
+        verify_before_wipe: true,
+        bypass_backup_checks: true,
+    };
+    let err = wipe_workspace(
+        &fx.store,
+        &fx.resolver,
+        "src",
+        WipeMethod::DeleteFiles,
+        options,
+        &handle(),
+    )
+    .unwrap_err();
+    assert!(err.contains("changed"), "{err}");
+    assert!(fx.card_dir.path().join("DCIM/A.JPG").exists());
+    wipe_workspace(
+        &fx.store,
+        &fx.resolver,
+        "src",
+        WipeMethod::DeleteFiles,
+        WipeOptions {
+            verify_before_wipe: false,
+            ..options
+        },
+        &handle(),
+    )
+    .unwrap();
+    assert!(!fx.card_dir.path().join("DCIM/A.JPG").exists());
+    assert!(!fx.card_dir.path().join("DCIM/B.JPG").exists());
+}
+
+#[test]
+fn bypass_deletes_unknown_source_files_but_preserves_exclusions_and_other_sources() {
+    use crate::domain::{FileRule, RuleAction, RuleSyntax, Source};
+    let fx = backed_up();
+    fx.write_card_file("DCIM/A.JPG", b"replaced with different sized contents");
+    fx.write_card_file("DCIM/UNKNOWN.JPG", b"never backed up");
+    fx.write_card_file("DCIM/PRIVATE/KEEP.JPG", b"keep");
+    fx.write_card_file("VIDEO/OTHER.MP4", b"outside selected source");
+    fx.store
+        .put(&Source {
+            id: "sibling".into(),
+            path_template: "VIDEO".into(),
+            ..fx.source.clone()
+        })
+        .unwrap();
+    let mut card = fx.card.clone();
+    card.safe_copy_rules = vec![FileRule::path(
+        RuleAction::Exclude,
+        RuleSyntax::Glob,
+        "PRIVATE/",
+    )];
+    fx.store.put(&card).unwrap();
+    let options = WipeOptions {
+        verify_before_wipe: true,
+        bypass_backup_checks: true,
+    };
+    let err = wipe_workspace(
+        &fx.store,
+        &fx.resolver,
+        "src",
+        WipeMethod::DeleteFiles,
+        options,
+        &handle(),
+    )
+    .unwrap_err();
+    assert!(err.contains("Disable file verification"), "{err}");
+    assert!(fx.card_dir.path().join("DCIM/A.JPG").exists());
+    wipe_workspace(
+        &fx.store,
+        &fx.resolver,
+        "src",
+        WipeMethod::DeleteFiles,
+        WipeOptions {
+            verify_before_wipe: false,
+            ..options
+        },
+        &handle(),
+    )
+    .unwrap();
+    assert!(!fx.card_dir.path().join("DCIM/UNKNOWN.JPG").exists());
+    assert!(fx
+        .store
+        .list::<FileCopy>()
+        .unwrap()
+        .iter()
+        .filter(|copy| copy.device_id == "card")
+        .all(|copy| copy.removed));
+    assert!(fx.card_dir.path().join("DCIM/PRIVATE/KEEP.JPG").exists());
+    assert!(fx.card_dir.path().join("VIDEO/OTHER.MP4").exists());
+}
+
+#[test]
+fn bypass_cannot_override_device_and_configuration_protections() {
+    for kind in [
+        "final",
+        "offline",
+        "disabled",
+        "unresolved",
+        "invalid-rules",
+    ] {
+        for method in [WipeMethod::DeleteFiles, WipeMethod::QuickFormat] {
+            let fx = backed_up();
+            match kind {
+                "final" => {
+                    let mut card = fx.card.clone();
+                    card.role = crate::domain::DeviceRole::Final;
+                    fx.store.put(&card).unwrap();
+                }
+                "offline" => {
+                    fx.resolver.0.lock().remove("card");
+                }
+                "disabled" => {
+                    let mut source = fx.source.clone();
+                    source.offer_wipe = false;
+                    fx.store.put(&source).unwrap();
+                }
+                "unresolved" => {
+                    fx.store
+                        .put(&crate::domain::Source {
+                            id: "sibling".into(),
+                            path_template: "{unknown}".into(),
+                            ..fx.source.clone()
+                        })
+                        .unwrap();
+                }
+                "invalid-rules" => {
+                    let mut card = fx.card.clone();
+                    card.safe_copy_rules = vec![crate::domain::FileRule::path(
+                        crate::domain::RuleAction::Exclude,
+                        crate::domain::RuleSyntax::Regex,
+                        "[",
+                    )];
+                    fx.store.put(&card).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                !plan_workspace_wipe(&fx.store, &fx.resolver, "src")
+                    .unwrap()
+                    .bypass_allowed
+            );
+            assert!(
+                wipe_workspace(
+                    &fx.store,
+                    &fx.resolver,
+                    "src",
+                    method,
+                    WipeOptions {
+                        verify_before_wipe: false,
+                        bypass_backup_checks: true
+                    },
+                    &handle(),
+                )
+                .is_err(),
+                "{kind}"
+            );
+            assert!(fx.card_dir.path().join("DCIM/A.JPG").exists());
+        }
+    }
+}
+
+#[test]
 fn skipping_verification_still_preserves_excluded_files() {
     use crate::domain::{FileRule, RuleAction, RuleSyntax};
     let fx = backed_up();

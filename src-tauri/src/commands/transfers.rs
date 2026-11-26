@@ -163,10 +163,17 @@ pub async fn wipe(
     source_id: String,
     method: WipeMethod,
     verify_before_wipe: Option<bool>,
+    bypass_backup_checks: Option<bool>,
 ) -> CmdResult<String> {
     blocking(&state, move |s| {
-        s.core
-            .start_workspace_wipe(&source_id, method, verify_before_wipe.unwrap_or(true))
+        s.core.start_workspace_wipe(
+            &source_id,
+            method,
+            crate::wipe::WipeOptions {
+                verify_before_wipe: verify_before_wipe.unwrap_or(true),
+                bypass_backup_checks: bypass_backup_checks.unwrap_or(false),
+            },
+        )
     })
     .await
 }

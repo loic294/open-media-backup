@@ -805,7 +805,7 @@ fn project_free_transfers_preview_verify_and_enable_wipe_under_space_policy() {
         .start_wipe("project", "src", crate::wipe::WipeMethod::DeleteFiles, true)
         .is_err());
     assert!(core.run_workspace_all(&context).unwrap().is_empty());
-    core.start_workspace_wipe("src", crate::wipe::WipeMethod::DeleteFiles, true)
+    core.start_workspace_wipe("src", crate::wipe::WipeMethod::DeleteFiles, true.into())
         .unwrap();
     wait_idle(&core);
     assert!(!source.exists());

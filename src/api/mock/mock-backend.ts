@@ -950,10 +950,19 @@ export function createMockBackend(
           total: details.files.filter((file) => file.state !== "excluded").length,
         })),
         eligible: details.wipe_eligible,
+        bypass_allowed: mockSafeCopyDetails(
+          snapshot,
+          { spaceId: source.space_id, projectId: null },
+          sourceId,
+          counts,
+          offline,
+          safeSkipCounts(),
+          true,
+        ).wipe_eligible,
         reason: details.blocking_reason ?? (!source.offer_wipe ? "Wiping is disabled for this source" : null),
       };
     },
-    wipe: async (sourceId) => {
+    wipe: async (sourceId, _method, _verifyBeforeWipe, bypassBackupChecks = false) => {
       const source = snapshot.sources.find((item) => item.id === sourceId);
       if (!source) throw new Error("source not found");
       const details = mockSafeCopyDetails(
@@ -963,6 +972,7 @@ export function createMockBackend(
         counts,
         offline,
         safeSkipCounts(),
+        bypassBackupChecks,
       );
       if (!details.wipe_eligible)
         throw new Error(details.blocking_reason || "Wiping is disabled for this source");

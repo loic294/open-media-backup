@@ -363,7 +363,7 @@ impl AppCore {
         &self,
         source_id: &str,
         method: WipeMethod,
-        verify_before_wipe: bool,
+        options: crate::wipe::WipeOptions,
     ) -> Result<String, String> {
         let source: Source = self
             .store
@@ -377,7 +377,8 @@ impl AppCore {
             .ok_or("Select a device in source settings before wiping")?;
         let plan =
             crate::wipe::plan_workspace_wipe(&self.store, self.resolver.as_ref(), source_id)?;
-        if let Some(reason) = plan.reason {
+        if !(plan.eligible || options.bypass_backup_checks && plan.bypass_allowed) {
+            let reason = plan.reason.ok_or("Wipe eligibility is unavailable")?;
             return Err(reason);
         }
         let (store, resolver, source_id) = (
@@ -397,7 +398,7 @@ impl AppCore {
                     resolver.as_ref(),
                     &source_id,
                     method,
-                    verify_before_wipe,
+                    options,
                     handle,
                 )
             }),

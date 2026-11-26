@@ -148,15 +148,24 @@ describe("project-free workspace UI", () => {
     );
   });
 
-  it("never leaves a project-free wipe dialog loading or offers a destructive action", async () => {
-    const plan = vi.spyOn(store.backend, "planWipe");
+  it("loads space-based wipe safety and offers confirmation without a project", async () => {
+    const plan = vi.spyOn(store.backend, "planWipe").mockResolvedValue({
+      source_id: "s1",
+      files_total: 2,
+      ignored: 0,
+      copies: [],
+      eligible: true,
+      bypass_allowed: true,
+      reason: null,
+    });
     const dialog = new OmbWipeDialog();
     dialog.request = { type: "wipe-card", sourceId: "s1" };
     document.body.append(dialog);
     await dialog.updateComplete;
-    await until(() => dialog.textContent?.includes("card-wiping safety requirements") ?? false);
+    await until(() => !!dialog.querySelector('input[type="checkbox"]'));
     expect(dialog.querySelector(".loading")).toBeNull();
-    expect(dialog.querySelector("button.btn-error")).toBeNull();
-    expect(plan).not.toHaveBeenCalled();
+    expect(dialog.textContent).not.toContain("Create a project");
+    expect(dialog.querySelector<HTMLButtonElement>("button.btn-error")!.disabled).toBe(true);
+    expect(plan).toHaveBeenCalledExactlyOnceWith("s1");
   });
 });
