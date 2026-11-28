@@ -8,12 +8,7 @@ use crate::{
 };
 use axum::{response::IntoResponse, routing::post, Json, Router};
 use parking_lot::Mutex;
-use std::{
-    path::Path,
-    sync::Arc,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{path::Path, sync::Arc, thread, time::Duration};
 
 fn paired(fx: &Fixture) -> (Server, String) {
     let server = omb_hash_server::HashServer::new(
@@ -263,12 +258,14 @@ fn inline_copy_does_not_request_remote_verification_and_unknown_server_is_local(
 #[test]
 fn cancellation_drops_pending_http_request_and_never_records_verified_bytes() {
     let (send, receive) = std::sync::mpsc::channel();
+    let (release, response_gate) = tokio::sync::watch::channel(false);
     let server = Server::start(Router::new().route(
         "/v1/hash",
         post(move |Json(_): Json<HashRequest>| {
             send.send(()).unwrap();
-            async {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+            let mut response_gate = response_gate.clone();
+            async move {
+                response_gate.wait_for(|released| *released).await.unwrap();
                 Json(HashResponse {
                     hash: "0".repeat(64),
                     size: 5,
@@ -283,12 +280,22 @@ fn cancellation_drops_pending_http_request_and_never_records_verified_bytes() {
     let hasher = remote(&fx, &server, "a".repeat(64));
     let h = Arc::new(handle(&fx, JobKind::Check));
     let worker = h.clone();
-    let thread = thread::spawn(move || hasher.hash(&file, HashAlgo::Blake3, &worker, |_, _| {}));
-    receive.recv_timeout(Duration::from_secs(2)).unwrap();
-    let start = Instant::now();
+    let (done, finished) = std::sync::mpsc::channel();
+    let thread = thread::spawn(move || {
+        let result = hasher.hash(&file, HashAlgo::Blake3, &worker, |_, _| {});
+        done.send(()).unwrap();
+        result
+    });
+    let requested = receive.recv_timeout(Duration::from_secs(5));
     h.cancel();
-    assert!(matches!(thread.join().unwrap(), Err(CopyError::Cancelled)));
-    assert!(start.elapsed() < Duration::from_millis(400));
+    // Completion must precede the response, independent of CI scheduling speed.
+    let cancelled_without_response = finished.recv_timeout(Duration::from_secs(5));
+    release.send(true).unwrap();
+    let result = thread.join().unwrap();
+    requested.expect("the hash request must reach the server before cancellation");
+    cancelled_without_response
+        .expect("cancellation must finish while the HTTP response is withheld");
+    assert!(matches!(result, Err(CopyError::Cancelled)));
     let job = h.snapshot();
     assert!(job.warnings.is_empty());
     assert_eq!(job.analysis.unwrap().metrics.remote_check_bytes, 0);
