@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { demoSnapshot } from "../../api/mock/data";
 import { store } from "../../state";
-import { nextProjectColor, PROJECT_COLORS } from "../../state/projects";
+import { nextProjectColor, PROJECT_COLORS, projectRanges } from "../../state/projects";
 import { formatProjectTime, OmbProjectDialog, parseProjectTime } from "./project-dialog";
 
 describe("project dialog prefill", () => {
@@ -13,7 +13,7 @@ describe("project dialog prefill", () => {
     vi.restoreAllMocks();
   });
 
-  const mount = async (projectId: string | null) => {
+  const mount = async (projectId: string | null, appendRange = false) => {
     store.snapshot = demoSnapshot();
     dialog = new OmbProjectDialog();
     const bounds = {
@@ -24,6 +24,7 @@ describe("project dialog prefill", () => {
       type: "project",
       projectId,
       ...bounds,
+      appendRange,
     };
     document.body.append(dialog);
     await dialog.updateComplete;
@@ -76,6 +77,43 @@ describe("project dialog prefill", () => {
     expect(
       element.querySelector<HTMLInputElement>('[aria-label="Inclusive capture range start"]')!.value,
     ).toBe(formatProjectTime(project.start_time, project.granularity ?? "minute"));
+  });
+
+  it("appends a selection to an existing project only in the draft until saved", async () => {
+    const projectId = demoSnapshot().projects.find((project) => !project.archived)!.id;
+    const save = vi.spyOn(store, "save").mockResolvedValue(false);
+    const element = await mount(projectId, true);
+    const existing = structuredClone(store.snapshot!.projects.find((project) => project.id === projectId)!);
+    expect(element.querySelectorAll('section[aria-label^="Capture range "]')).toHaveLength(2);
+    expect(store.snapshot!.projects.find((project) => project.id === projectId)).toEqual(existing);
+    [...element.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.trim() === "Save")!
+      .click();
+    expect(save).toHaveBeenCalledWith(
+      "project",
+      expect.objectContaining({
+        id: existing.id,
+        name: existing.name,
+        values: existing.values,
+        color: existing.color,
+        capture_ranges: [
+          ...projectRanges(existing),
+          {
+            start_time: parseProjectTime(
+              formatProjectTime(Date.parse("2026-06-15T18:27:34.567Z"), "minute"),
+              "minute",
+            ),
+            end_time: parseProjectTime(
+              formatProjectTime(Date.parse("2026-06-16T19:28:45.678Z"), "minute"),
+              "minute",
+              true,
+            ),
+            granularity: "minute",
+            range_is_exact: true,
+          },
+        ],
+      }),
+    );
   });
 });
 

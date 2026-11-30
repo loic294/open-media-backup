@@ -3,7 +3,7 @@ import { customElement, state } from "lit/decorators.js";
 import type { Project, Space } from "../../api/types";
 import type { DialogRequest } from "../../state/dialogs";
 import { newProject } from "../../state/factories";
-import { nextProjectColor, PROJECT_COLORS } from "../../state/projects";
+import { nextProjectColor, PROJECT_COLORS, projectRanges, withProjectRanges } from "../../state/projects";
 import { deviceById, mappingFor, spaceDestinations } from "../../state/selectors";
 import { destinationTaskName } from "../../utils/names";
 import { configuredDestinationApp } from "../../utils/preview-apps";
@@ -79,19 +79,19 @@ export class OmbProjectDialog extends DialogBase<Extract<DialogRequest, { type: 
       );
     }
     if (
-      !this.request.projectId &&
+      (!this.request.projectId || this.request.appendRange) &&
       "start_time" in this.request &&
       "end_time" in this.request &&
       typeof this.request.start_time === "number" &&
       typeof this.request.end_time === "number"
     ) {
-      this.draft = localProjectRange({
-        ...this.draft,
+      const range = localProjectRange({
         start_time: this.request.start_time,
         end_time: this.request.end_time,
         granularity: "minute",
         range_is_exact: false,
       });
+      this.draft = withProjectRanges(this.draft, [...projectRanges(this.draft), range]);
     }
   }
 

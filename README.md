@@ -56,6 +56,19 @@ files. Existing projects retain legacy UTC bucket matching until their range or
 precision is edited. Captures without a known timezone remain unassigned; the
 inspector labels raw camera wall times separately rather than inventing an offset.
 
+Project settings support multiple independent capture-time ranges with their own
+date precision. Use **Add date range** or **Remove** to manage them. A file matches
+if its capture time falls in any range; gaps remain excluded. Overlapping ranges
+within one project still produce only one route for that project. The space's
+overlap policy applies across every range of different active projects.
+
+In **Browse media**, select clips or photos, then choose **New project** or an
+existing non-archived project in the current space. **Add range to project**
+appends the selection's earliest-to-latest capture range without replacing the
+project's existing ranges or settings. Review the range in the project dialog
+and save to apply it; cancel leaves the project unchanged. Files without a usable
+capture date are skipped. Source project scope still controls routing.
+
 New projects get a random default from the project color palette, excluding the
 colors of the last three projects in the same space (including archived projects).
 Recency uses the tail of the snapshot's project order, where newly created projects

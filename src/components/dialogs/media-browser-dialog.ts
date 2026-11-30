@@ -68,6 +68,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
   @state() private error: string | null = null;
   @state() private selectionError: string | null = null;
   @state() private creatingProject = false;
+  @state() private targetProjectId = "";
   @state() private hasMore = false;
   @state() private currentDir = "";
   #cursors: Cursor[] = [];
@@ -113,6 +114,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
           project.end_time ?? null,
           project.granularity ?? "minute",
           project.range_is_exact ?? false,
+          project.capture_ranges ?? null,
           project.name,
           project.values,
         ]),
@@ -143,6 +145,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
     this.items = [];
     this.selection = { selected: new Set(), anchor: null };
     this.inspected = null;
+    this.targetProjectId = "";
     this.currentDir = "";
     this.#next = 0;
     const flows = this.store.snapshot?.flows.filter((flow) => flow.source_id === this.request.sourceId) ?? [];
@@ -251,6 +254,8 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
       return;
     }
 
+    const targetProjectId = this.targetProjectId;
+    const context = JSON.stringify(this.store.context);
     this.creatingProject = true;
     this.selectionError = null;
     try {
@@ -273,13 +278,27 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
         times.push(...batch);
       }
       const range = captureRange(times);
+      if (!this.isConnected || JSON.stringify(this.store.context) !== context) return;
       if (!range) {
         this.selectionError = "None of the selected files have a capture date with a known timezone.";
         return;
       }
+      if (
+        targetProjectId &&
+        !this.store.snapshot?.projects.some(
+          (project) =>
+            project.id === targetProjectId &&
+            project.space_id === this.#context?.spaceId &&
+            !project.archived,
+        )
+      ) {
+        this.selectionError = "The selected project is no longer available. Choose another project.";
+        return;
+      }
       this.store.open({
         type: "project",
-        projectId: null,
+        projectId: targetProjectId || null,
+        ...(targetProjectId ? { appendRange: true } : {}),
         start_time: range[0],
         end_time: range[1],
       });
@@ -348,9 +367,10 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
         </button>
       </div>
       <p class="text-xs text-base-content/60">
-        Sorted by embedded capture time, displayed in this machine's timezone, then path; unknown dates last. Shift-click selects an inclusive
-        range. Ctrl/Cmd-click toggles selection. Focus a tile and press Enter or Space to select. Only loaded
-        files are included; scrolling loads more and may insert earlier captures.
+        Sorted by embedded capture time, displayed in this machine's timezone, then path; unknown dates last.
+        Shift-click selects an inclusive range. Ctrl/Cmd-click toggles selection. Focus a tile and press Enter
+        or Space to select. Only loaded files are included; scrolling loads more and may insert earlier
+        captures.
       </p>
       ${!this.#cursors.length ? html`<p role="status">Connect this source to a destination to browse its files.</p>` : nothing}
       ${this.error ? html`<p role="alert" class="text-error">${this.error}</p>` : nothing}
@@ -512,13 +532,26 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
       ${this.selectionError ? html`<p class="text-sm text-warning" role=${this.selectionError.startsWith("Could not") ? "alert" : "status"}>${this.selectionError}</p>` : nothing}
       ${this.selection.selected.size && !range && !this.selectionError && !this.creatingProject ? html`<p class="text-sm text-base-content/60" role="status">Project dates span the earliest and latest capture dates in the selection. Files without a capture date are skipped.</p>` : nothing}
     </div>`;
+    const projects = snapshot.projects.filter(
+      (project) => project.space_id === source.space_id && !project.archived,
+    );
     const actions = html` <button class="btn btn-ghost" @click=${() => this.dismiss()}>Close</button>
+      <select
+        class="select select-sm max-w-xs"
+        aria-label="Project for selected capture range"
+        .value=${this.targetProjectId}
+        ?disabled=${this.creatingProject}
+        @change=${(event: Event) => (this.targetProjectId = (event.target as HTMLSelectElement).value)}
+      >
+        <option value="">New project</option>
+        ${projects.map((project) => html`<option value=${project.id}>${project.name}</option>`)}
+      </select>
       <button
         class="btn btn-primary"
         ?disabled=${!this.selection.selected.size || this.creatingProject}
         @click=${() => void this.#createProjectFromSelection()}
       >
-        ${this.creatingProject ? "Reading capture times…" : "Create project from selection"}
+        ${this.creatingProject ? "Reading capture times…" : this.targetProjectId ? "Add range to project" : "Create project from selection"}
       </button>`;
     return html`<omb-modal
       size="xl"

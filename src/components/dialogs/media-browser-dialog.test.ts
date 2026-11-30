@@ -420,6 +420,61 @@ describe("source media browser components", () => {
     });
   });
 
+  it("offers only active projects in this space and opens a draft append from selected clips", async () => {
+    const project = store.snapshot!.projects[0];
+    store.snapshot!.projects.push(
+      { ...project, id: "archived", name: "Archived", archived: true },
+      { ...project, id: "foreign", name: "Foreign", space_id: "other" },
+    );
+    vi.spyOn(store.backend, "listWorkspaceFiles").mockImplementation(async (req) =>
+      req.category === "to_transfer" ? page([file("clip.mp4", 500)]) : page([]),
+    );
+    const element = await browser();
+    const select = element.querySelector<HTMLSelectElement>(
+      '[aria-label="Project for selected capture range"]',
+    )!;
+    expect([...select.options].map((option) => option.value)).toEqual(["", project.id]);
+    select.value = project.id;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    element.querySelector<HTMLButtonElement>('button[aria-label="Select clip.mp4"]')!.click();
+    await element.updateComplete;
+    [...element.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.includes("Add range to project"))!
+      .click();
+    await until(() => store.dialogs.length > 0);
+    expect(store.dialogs.at(-1)).toEqual({
+      type: "project",
+      projectId: project.id,
+      appendRange: true,
+      start_time: 500,
+      end_time: 500,
+    });
+    expect(store.snapshot!.projects[0]).toEqual(project);
+  });
+
+  it("refreshes project tags when a secondary range changes", async () => {
+    const capture = Date.UTC(2026, 10, 29);
+    const list = vi
+      .spyOn(store.backend, "listWorkspaceFiles")
+      .mockImplementation(async (req) =>
+        req.category === "to_transfer" ? page([file("added.jpg", capture)]) : page([]),
+      );
+    const element = await browser();
+    expect(element.querySelector(".badge")).toBeNull();
+    store.snapshot = {
+      ...store.snapshot!,
+      projects: [
+        {
+          ...store.snapshot!.projects[0],
+          capture_ranges: [{ start_time: capture, end_time: capture, range_is_exact: true }],
+        },
+      ],
+    };
+    store.dispatchEvent(new Event("change"));
+    await until(() => list.mock.calls.length > 4);
+    await until(() => element.querySelector(".badge")?.textContent?.includes("Trip") ?? false);
+  });
+
   it("keeps the action usable for missing metadata but explains when capture time or timezone is unavailable", async () => {
     vi.spyOn(store.backend, "listWorkspaceFiles").mockImplementation(async (req) =>
       req.category === "to_transfer" ? page([file("unknown")]) : page([]),

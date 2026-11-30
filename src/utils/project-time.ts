@@ -1,4 +1,4 @@
-import type { Project, ProjectGranularity } from "../api/types";
+import type { ProjectCaptureRange, ProjectGranularity } from "../api/types";
 
 export function formatProjectTime(value: number | null | undefined, granularity: ProjectGranularity): string {
   if (value == null) return "";
@@ -36,11 +36,11 @@ export function parseProjectTime(value: string, granularity: ProjectGranularity,
   return date.getTime() - 1;
 }
 
-export function localProjectRange(
-  project: Project,
+export function localProjectRange<T extends ProjectCaptureRange>(
+  project: T,
   granularity = project.granularity ?? "minute",
-  patch: Partial<Pick<Project, "start_time" | "end_time">> = {},
-): Project {
+  patch: Partial<Pick<ProjectCaptureRange, "start_time" | "end_time">> = {},
+): T {
   const bounds = { ...project, ...patch };
   if (project.range_is_exact && granularity === project.granularity) return bounds;
   return {

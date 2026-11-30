@@ -89,8 +89,10 @@ pub fn classify_files(
         && ctx.projects.iter().any(|project| {
             !project.archived
                 && ctx.source.project_scope.allows(&project.id)
-                && project.start_time.is_some()
-                && project.end_time.is_some()
+                && project
+                    .ranges()
+                    .iter()
+                    .any(|range| range.start_time.is_some() && range.end_time.is_some())
         });
     if needs_capture {
         for file in &files {

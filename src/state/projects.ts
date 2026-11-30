@@ -1,4 +1,12 @@
-import type { Destination, Project, ProjectGranularity, Snapshot, Source, Space } from "../api/types";
+import type {
+  Destination,
+  Project,
+  ProjectCaptureRange,
+  ProjectGranularity,
+  Snapshot,
+  Source,
+  Space,
+} from "../api/types";
 import { templateVars } from "../utils/template";
 
 export const PROJECT_COLORS = [
@@ -89,7 +97,33 @@ export function captureBucket(time: number, granularity: ProjectGranularity = "m
   return date.getTime();
 }
 
-export function projectRange(project: Project): [number, number] | null {
+export function projectRanges(project: Project): ProjectCaptureRange[] {
+  return (
+    project.capture_ranges ??
+    (project.start_time == null && project.end_time == null
+      ? []
+      : [
+          {
+            start_time: project.start_time,
+            end_time: project.end_time,
+            granularity: project.granularity,
+            range_is_exact: project.range_is_exact,
+          },
+        ])
+  );
+}
+
+export function withProjectRanges(project: Project, ranges: ProjectCaptureRange[]): Project {
+  return {
+    ...project,
+    start_time: null,
+    end_time: null,
+    ...ranges[0],
+    capture_ranges: ranges,
+  };
+}
+
+export function projectRange(project: ProjectCaptureRange): [number, number] | null {
   const { start_time: start, end_time: end } = project;
   if (start == null && end == null) return null;
   if (start == null || end == null) throw new Error("Project start and end times must both be set");
@@ -103,32 +137,41 @@ export function projectRange(project: Project): [number, number] | null {
   return range;
 }
 
-export function matchesCaptureTime(project: Project, time: number | null | undefined): boolean {
+function rangeMatchesCaptureTime(project: ProjectCaptureRange, time: number | null | undefined): boolean {
   if (time == null) return false;
   const range = projectRange(project);
   const bucket = project.range_is_exact ? time : captureBucket(time, project.granularity);
   return range !== null && range[0] <= bucket && bucket <= range[1];
 }
 
+export function matchesCaptureTime(project: Project, time: number | null | undefined): boolean {
+  return projectRanges(project).some((range) => rangeMatchesCaptureTime(range, time));
+}
+
 export function validateProjectRanges(projects: Project[], allowOverlap = true): void {
-  const ranges = projects.map(projectRange);
+  const ranges = projects.map((project) =>
+    projectRanges(project).map((range) => ({ range, bounds: projectRange(range) })),
+  );
   if (allowOverlap) return;
   const active = projects
     .map((project, index) => ({ project, range: ranges[index] }))
     .filter(({ project }) => !project.archived);
   for (let i = 0; i < active.length; i++) {
-    const { project, range } = active[i];
-    if (!range) continue;
+    const { project, range: ownRanges } = active[i];
     for (let j = i + 1; j < active.length; j++) {
-      const other = active[j].range;
-      if (!other) continue;
-      if (
-        matchesCaptureTime(project, other[0]) ||
-        matchesCaptureTime(project, other[1]) ||
-        matchesCaptureTime(active[j].project, range[0]) ||
-        matchesCaptureTime(active[j].project, range[1])
-      ) {
-        throw new Error(`Project ranges overlap: ${project.name} and ${active[j].project.name}`);
+      for (const own of ownRanges) {
+        if (!own.bounds) continue;
+        for (const other of active[j].range) {
+          if (!other.bounds) continue;
+          if (
+            rangeMatchesCaptureTime(own.range, other.bounds[0]) ||
+            rangeMatchesCaptureTime(own.range, other.bounds[1]) ||
+            rangeMatchesCaptureTime(other.range, own.bounds[0]) ||
+            rangeMatchesCaptureTime(other.range, own.bounds[1])
+          ) {
+            throw new Error(`Project ranges overlap: ${project.name} and ${active[j].project.name}`);
+          }
+        }
       }
     }
   }

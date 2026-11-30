@@ -44,12 +44,7 @@ export interface Space {
 export type ProjectGranularity = "minute" | "day" | "year";
 export type ProjectScope = { mode: "all" } | { mode: "selected"; project_ids: string[] } | { mode: "none" };
 
-export interface Project {
-  id: string;
-  space_id: string;
-  name: string;
-  values: Record<string, string>;
-  archived: boolean;
+export interface ProjectCaptureRange {
   /** Inclusive embedded capture bounds in Unix milliseconds; absent on legacy projects. */
   start_time?: number | null;
   end_time?: number | null;
@@ -57,6 +52,16 @@ export interface Project {
   granularity?: ProjectGranularity;
   /** Explicit inclusive UTC bounds; absent/false preserves legacy UTC bucket matching. */
   range_is_exact?: boolean;
+}
+
+export interface Project extends ProjectCaptureRange {
+  id: string;
+  space_id: string;
+  name: string;
+  values: Record<string, string>;
+  archived: boolean;
+  /** Authoritative when present; otherwise use the legacy single-range fields. */
+  capture_ranges?: ProjectCaptureRange[] | null;
   color?: string;
 }
 

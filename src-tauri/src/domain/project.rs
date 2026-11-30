@@ -24,6 +24,15 @@ impl ProjectGranularity {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectCaptureRange {
+    pub start_time: Option<i64>,
+    pub end_time: Option<i64>,
+    pub granularity: ProjectGranularity,
+    pub range_is_exact: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Project {
@@ -40,6 +49,9 @@ pub struct Project {
     /// True for explicit UTC instants computed from local calendar input.
     /// False preserves the UTC bucket semantics of older synced projects.
     pub range_is_exact: bool,
+    /// Authoritative when present; None preserves legacy single-range matching.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_ranges: Option<Vec<ProjectCaptureRange>>,
     pub color: String,
 }
 impl_entity!(Project, Project);
@@ -56,12 +68,13 @@ impl Default for Project {
             end_time: None,
             granularity: ProjectGranularity::Minute,
             range_is_exact: false,
+            capture_ranges: None,
             color: "#3b82f6".into(),
         }
     }
 }
 
-impl Project {
+impl ProjectCaptureRange {
     pub fn capture_range(&self) -> Result<Option<(i64, i64)>, String> {
         match (self.start_time, self.end_time) {
             (None, None) => Ok(None),
@@ -101,10 +114,37 @@ impl Project {
     }
 }
 
+impl Project {
+    pub fn ranges(&self) -> Vec<ProjectCaptureRange> {
+        self.capture_ranges.clone().unwrap_or_else(|| {
+            vec![ProjectCaptureRange {
+                start_time: self.start_time,
+                end_time: self.end_time,
+                granularity: self.granularity,
+                range_is_exact: self.range_is_exact,
+            }]
+        })
+    }
+
+    pub fn capture_ranges(&self) -> Result<Vec<(i64, i64)>, String> {
+        self.ranges()
+            .iter()
+            .map(ProjectCaptureRange::capture_range)
+            .collect::<Result<Vec<_>, _>>()
+            .map(|ranges| ranges.into_iter().flatten().collect())
+    }
+
+    pub fn matches_capture_time(&self, capture_time: Option<i64>) -> bool {
+        self.ranges()
+            .iter()
+            .any(|range| range.matches_capture_time(capture_time))
+    }
+}
+
 /// Validates the entire space, including updates arriving through sync.
 pub fn validate_project_ranges(projects: &[Project], allow_overlap: bool) -> Result<(), String> {
     for project in projects {
-        project.capture_range()?;
+        project.capture_ranges()?;
     }
     if allow_overlap {
         return Ok(());
@@ -114,24 +154,27 @@ pub fn validate_project_ranges(projects: &[Project], allow_overlap: bool) -> Res
         .filter(|project| !project.archived)
         .collect();
     for (index, project) in active.iter().enumerate() {
-        let Some((start, end)) = project.capture_range()? else {
-            continue;
-        };
         for other in &active[index + 1..] {
-            let Some((other_start, other_end)) = other.capture_range()? else {
-                continue;
-            };
-            // Compare using each project's bucket so inclusive day/year endpoints extend
-            // through the entire final bucket, not just its first millisecond.
-            if project.matches_capture_time(Some(other_start))
-                || project.matches_capture_time(Some(other_end))
-                || other.matches_capture_time(Some(start))
-                || other.matches_capture_time(Some(end))
-            {
-                return Err(format!(
-                    "Project ranges overlap: {} and {}",
-                    project.name, other.name
-                ));
+            for range in project.ranges() {
+                let Some((start, end)) = range.capture_range()? else {
+                    continue;
+                };
+                for other_range in other.ranges() {
+                    let Some((other_start, other_end)) = other_range.capture_range()? else {
+                        continue;
+                    };
+                    // Each range's bucket includes the entire final minute/day/year.
+                    if range.matches_capture_time(Some(other_start))
+                        || range.matches_capture_time(Some(other_end))
+                        || other_range.matches_capture_time(Some(start))
+                        || other_range.matches_capture_time(Some(end))
+                    {
+                        return Err(format!(
+                            "Project ranges overlap: {} and {}",
+                            project.name, other.name
+                        ));
+                    }
+                }
             }
         }
     }

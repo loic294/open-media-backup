@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::{
-    validate_project_ranges, FileRule, HashAlgo, Project, ProjectGranularity, ProjectScope,
-    RuleExpr, Source, Space,
+    validate_project_ranges, FileRule, HashAlgo, Project, ProjectCaptureRange, ProjectGranularity,
+    ProjectScope, RuleExpr, Source, Space,
 };
 use crate::testing::Fixture;
 use chrono::{DateTime, Utc};
@@ -26,7 +26,7 @@ fn project(id: &str, start: &str, end: &str, granularity: ProjectGranularity) ->
 #[test]
 fn legacy_serialization_defaults_and_new_fields_round_trip() {
     let legacy: Project = serde_json::from_str(r#"{"id":"old","name":"Old"}"#).unwrap();
-    assert_eq!(legacy.capture_range().unwrap(), None);
+    assert!(legacy.capture_ranges().unwrap().is_empty());
     assert!(!legacy.matches_capture_time(Some(0)));
     assert_eq!(legacy.granularity, ProjectGranularity::Minute);
     assert!(!legacy.range_is_exact);
@@ -84,7 +84,7 @@ fn capture_buckets_are_inclusive_and_missing_capture_never_matches() {
     assert!(!p.matches_capture_time(Some(time("2027-01-01T00:00:00Z"))));
     assert_eq!(ProjectGranularity::Minute.bucket(-1), Some(-60_000));
     p.end_time = None;
-    assert!(p.capture_range().is_err());
+    assert!(p.capture_ranges().is_err());
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn explicit_local_day_bounds_survive_round_trip_and_match_without_utc_bucketing(
     );
     p.range_is_exact = true;
     let p: Project = serde_json::from_value(serde_json::to_value(p).unwrap()).unwrap();
-    let (start, end) = p.capture_range().unwrap().unwrap();
+    let (start, end) = p.capture_ranges().unwrap()[0];
     assert_eq!(end - start + 1, 23 * 60 * 60 * 1000);
     assert!(p.matches_capture_time(Some(start)));
     assert!(p.matches_capture_time(Some(end)));
@@ -143,6 +143,109 @@ fn overlap_validation_includes_shared_endpoints_and_mixed_granularity() {
     assert!(validate_project_ranges(&[a.clone(), b.clone()], false).is_ok());
     a.granularity = ProjectGranularity::Day;
     assert!(validate_project_ranges(&[a, b], false).is_err());
+}
+
+#[test]
+fn multiple_capture_ranges_round_trip_match_independently_and_validate_all_bounds() {
+    let mut p = project(
+        "multiple",
+        "2026-01-01T12:34:00Z",
+        "2026-01-01T12:34:00Z",
+        ProjectGranularity::Minute,
+    );
+    let second = ProjectCaptureRange {
+        start_time: Some(time("2026-03-08T08:00:00Z")),
+        end_time: Some(time("2026-03-09T06:59:59.999Z")),
+        granularity: ProjectGranularity::Day,
+        range_is_exact: true,
+    };
+    p.capture_ranges = Some(vec![p.ranges()[0], second, second]);
+    let restored: Project = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
+    assert_eq!(restored, p);
+    assert!(p.matches_capture_time(Some(time("2026-01-01T12:34:59.999Z"))));
+    assert!(p.matches_capture_time(second.end_time));
+    assert!(!p.matches_capture_time(Some(time("2026-02-01T00:00:00Z"))));
+    assert!(!p.matches_capture_time(Some(second.end_time.unwrap() + 1)));
+    assert!(validate_project_ranges(&[p.clone()], false).is_ok());
+    let gap = project(
+        "gap",
+        "2026-02-01T00:00:00Z",
+        "2026-02-01T00:00:00Z",
+        ProjectGranularity::Day,
+    );
+    assert!(validate_project_ranges(&[p.clone(), gap], false).is_ok());
+    let other = project(
+        "other",
+        "2026-03-09T06:59:00Z",
+        "2026-03-09T06:59:00Z",
+        ProjectGranularity::Minute,
+    );
+    assert!(validate_project_ranges(&[p.clone(), other], false).is_err());
+    p.capture_ranges.as_mut().unwrap()[1].end_time = None;
+    assert!(p.capture_ranges().is_err());
+    p.capture_ranges.as_mut().unwrap()[1].end_time = Some(0);
+    assert!(p.capture_ranges().is_err());
+    p.capture_ranges = Some(vec![]);
+    assert!(p.capture_ranges().unwrap().is_empty());
+    assert!(!p.matches_capture_time(p.start_time));
+}
+
+#[test]
+fn multiple_ranges_trigger_metadata_extraction_and_route_each_clip_only_once() {
+    let fx = Fixture::new();
+    for (name, date) in [
+        ("FIRST", "2026-01-01T12:00:00Z"),
+        ("GAP", "2026-02-01T12:00:00Z"),
+        ("SECOND", "2026-03-01T12:00:00Z"),
+    ] {
+        fx.write_card_file(&format!("DCIM/{name}.MP4"), b"video");
+        fx.write_card_file(
+            &format!("DCIM/{name}M01.XML"),
+            format!(r#"<NonRealTimeMeta><CreationDate value="{date}"/></NonRealTimeMeta>"#)
+                .as_bytes(),
+        );
+    }
+    let mut p = fx.project.clone();
+    let first = ProjectCaptureRange {
+        start_time: Some(time("2026-01-01T00:00:00Z")),
+        end_time: Some(time("2026-01-01T00:00:00Z")),
+        granularity: ProjectGranularity::Day,
+        range_is_exact: false,
+    };
+    let second = ProjectCaptureRange {
+        start_time: Some(time("2026-03-01T12:00:00Z")),
+        end_time: Some(time("2026-03-01T12:00:59.999Z")),
+        range_is_exact: true,
+        granularity: ProjectGranularity::Minute,
+    };
+    // No legacy bounds: classification must inspect the range collection.
+    p.start_time = None;
+    p.end_time = None;
+    p.capture_ranges = Some(vec![first, second, second]);
+    fx.store.put(&p).unwrap();
+    assert_eq!(fx.store.get::<Project>(&p.id).unwrap().unwrap(), p);
+    let mut destination = fx.destination.clone();
+    destination.path_template = "{project_name}".into();
+    destination.use_backup_marker = false;
+    fx.store.put(&destination).unwrap();
+    let ctx = resolve_flow(&fx.store, &fx.resolver, "project", "flow").unwrap();
+    let catalog = Catalog::load(&fx.store).unwrap();
+    let planned = classify_flow(&ctx, &catalog, None);
+    for name in ["FIRST", "SECOND"] {
+        let clips: Vec<_> = planned
+            .iter()
+            .filter(|file| file.rel_path == format!("{name}.MP4"))
+            .collect();
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].project_id.as_deref(), Some(p.id.as_str()));
+        assert_eq!(clips[0].category, Category::ToTransfer);
+    }
+    let gap = planned
+        .iter()
+        .find(|file| file.rel_path == "GAP.MP4")
+        .unwrap();
+    assert_eq!(gap.project_id, None);
+    assert_eq!(gap.category, Category::Ignored);
 }
 
 #[test]

@@ -9,6 +9,8 @@ import {
   matchesCaptureTime,
   nextProjectColor,
   PROJECT_COLORS,
+  projectRanges,
+  withProjectRanges,
   validateProjectRanges,
   validateSourceDestination,
 } from "./projects";
@@ -81,6 +83,45 @@ describe("project default colors", () => {
 });
 
 describe("project capture ranges", () => {
+  it("matches independent mixed-precision ranges without filling gaps or duplicating project matches", () => {
+    const first = range("First", "2026-01-01T12:34:00Z");
+    const second = {
+      start_time: time("2026-03-08T08:00:00Z"),
+      end_time: time("2026-03-09T06:59:59.999Z"),
+      granularity: "day" as const,
+      range_is_exact: true,
+    };
+    const project = withProjectRanges(first, [...projectRanges(first), second, second]);
+    expect(matchesCaptureTime(project, time("2026-01-01T12:34:59.999Z"))).toBe(true);
+    expect(matchesCaptureTime(project, second.end_time)).toBe(true);
+    expect(matchesCaptureTime(project, time("2026-02-01T00:00:00Z"))).toBe(false);
+    expect(matchesCaptureTime(project, second.end_time + 1)).toBe(false);
+    expect(() => validateProjectRanges([project], false)).not.toThrow();
+    const snapshot = demoSnapshot();
+    snapshot.projects = [{ ...project, space_id: snapshot.sources[0].space_id }];
+    expect(matchingProjects(snapshot, snapshot.sources[0], second.start_time)).toHaveLength(1);
+    expect(matchesCaptureTime({ ...project, capture_ranges: [] }, first.start_time)).toBe(false);
+  });
+
+  it("validates secondary ranges and overlap against other projects, not the gap", () => {
+    const first = range("First", "2026-01-01T00:00:00Z");
+    const second = range("Second", "2026-03-01T00:00:00Z");
+    const project = withProjectRanges(first, [...projectRanges(first), ...projectRanges(second)]);
+    expect(() => validateProjectRanges([project, second], false)).toThrow("overlap");
+    expect(() => validateProjectRanges([project, { ...second, archived: true }], false)).not.toThrow();
+    expect(() => validateProjectRanges([project, range("Gap", "2026-02-01T00:00:00Z")], false)).not.toThrow();
+    expect(() =>
+      validateProjectRanges([
+        withProjectRanges(first, [...projectRanges(first), { start_time: 100, end_time: null }]),
+      ]),
+    ).toThrow("both");
+    expect(() =>
+      validateProjectRanges([
+        withProjectRanges(first, [{ start_time: 200, end_time: 100, range_is_exact: true }]),
+      ]),
+    ).toThrow("after");
+  });
+
   it("defaults remain compatible with legacy snapshots and new factories", () => {
     const space = newSpace("Space", 0);
     expect(space.allow_project_overlap).toBe(true);

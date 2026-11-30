@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { demoCounts, demoOffline, demoSnapshot } from "../../api/mock/data";
 import { mockStatus } from "../../api/mock/status";
 import { store } from "../../state";
-import { nextProjectColor, PROJECT_COLORS } from "../../state/projects";
+import { nextProjectColor, PROJECT_COLORS, projectRanges } from "../../state/projects";
 import { OmbFlowBoard } from "./flow-board";
 import { OmbProjectsPage } from "./projects-page";
 import { OmbProjectPicker } from "./project-picker";
@@ -203,6 +203,70 @@ describe("project management page", () => {
         end_time: new Date(2026, 2, 8, 12, 46).getTime() - 1,
         range_is_exact: true,
         granularity: "minute",
+      }),
+    );
+  });
+
+  it("adds and removes independent ranges without changing the retained range", async () => {
+    store.snapshot = demoSnapshot();
+    store.snapshot.projects = store.snapshot.projects.filter((project) => project.id === "trip");
+    const save = vi.spyOn(store, "save").mockResolvedValue(false);
+    page = new OmbProjectsPage();
+    page.request = { type: "projects" };
+    document.body.append(page);
+    await page.updateComplete;
+    await page.querySelector("omb-modal")!.updateComplete;
+    const name = page.querySelector<HTMLInputElement>('[aria-label="Project name"]')!.value;
+    const existing = store.snapshot.projects.find((project) => project.name === name)!;
+    const click = async (text: string) => {
+      [...page!.querySelectorAll<HTMLButtonElement>("button")]
+        .find((button) => button.textContent?.trim() === text)!
+        .click();
+      await page!.updateComplete;
+    };
+    await click("Add date range");
+    const second = page.querySelector('section[aria-label="Capture range 2"]')!;
+    for (const label of ["start", "end"]) {
+      const input = second.querySelector<HTMLInputElement>(
+        `[aria-label="Inclusive capture range ${label}"]`,
+      )!;
+      input.value = "2026-11-29";
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await page.updateComplete;
+    }
+    await click("Save project");
+    const added = {
+      start_time: new Date(2026, 10, 29).getTime(),
+      end_time: new Date(2026, 10, 30).getTime() - 1,
+      granularity: "day",
+      range_is_exact: true,
+    };
+    expect(save).toHaveBeenLastCalledWith(
+      "project",
+      expect.objectContaining({
+        capture_ranges: [...projectRanges(existing), added],
+      }),
+    );
+    page.querySelector<HTMLButtonElement>('[aria-label="Remove capture range 1"]')!.click();
+    await page.updateComplete;
+    await click("Save project");
+    expect(save).toHaveBeenLastCalledWith(
+      "project",
+      expect.objectContaining({
+        name: existing.name,
+        values: existing.values,
+        capture_ranges: [added],
+      }),
+    );
+    page.querySelector<HTMLButtonElement>('[aria-label="Remove capture range 1"]')!.click();
+    await page.updateComplete;
+    await click("Save project");
+    expect(save).toHaveBeenLastCalledWith(
+      "project",
+      expect.objectContaining({
+        capture_ranges: [],
+        start_time: null,
+        end_time: null,
       }),
     );
   });

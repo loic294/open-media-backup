@@ -13,6 +13,7 @@ export type DialogRequest =
       projectId: string | null;
       start_time?: number;
       end_time?: number;
+      appendRange?: boolean;
     }
   | { type: "space-settings"; spaceId: string; focus?: "name" | "variables" }
   | { type: "source-settings"; sourceId: string | null; mountPath?: string }

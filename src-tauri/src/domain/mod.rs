@@ -12,7 +12,7 @@ pub use device::{Computer, Device, DeviceKind, DeviceMapping, DeviceRole};
 pub use entity::{Entity, EntityKind};
 pub use file::{FileCopy, FileRecord, SafeCopyOverride};
 pub use flow::{Destination, DestinationKind, Flow, RemoteHash};
-pub use project::{validate_project_ranges, Project, ProjectGranularity};
+pub use project::{validate_project_ranges, Project, ProjectCaptureRange, ProjectGranularity};
 pub use rule::{ConditionRuleKind, FileRule, PathRule, RuleAction, RuleExpr, RuleSyntax};
 pub use source::{ProjectScope, Source};
 pub use space::{HashAlgo, Space, VariableDef, VerifyMode};

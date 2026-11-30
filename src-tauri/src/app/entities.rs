@@ -73,7 +73,7 @@ fn validate_save(store: &Store, kind: &str, value: &Value) -> Result<()> {
         "project" => {
             let project: Project = serde_json::from_value(value.clone())
                 .map_err(|e| format!("invalid project: {e}"))?;
-            project.capture_range()?;
+            project.capture_ranges()?;
             replace(&mut projects, value)?;
         }
         "source" => replace(&mut sources, value)?,

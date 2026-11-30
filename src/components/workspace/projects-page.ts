@@ -1,16 +1,16 @@
 import { html, nothing } from "lit";
 import { customElement, state } from "lit/decorators.js";
-import type { Project } from "../../api/types";
+import type { Project, ProjectCaptureRange } from "../../api/types";
 import type { DialogRequest } from "../../state/dialogs";
 import { newProject } from "../../state/factories";
-import { nextProjectColor, PROJECT_COLORS } from "../../state/projects";
+import { nextProjectColor, PROJECT_COLORS, projectRanges } from "../../state/projects";
 import { spaceProjects } from "../../state/selectors";
 import { formatProjectTime } from "../../utils/project-time";
 import { DialogBase } from "../dialogs/dialog-base";
 import { projectVariablesSection } from "../dialogs/project-dialog";
 import { projectRangeFields } from "../form/project-range";
 
-function dateLabel(value: number | null | undefined, project: Project): string {
+function dateLabel(value: number | null | undefined, project: ProjectCaptureRange): string {
   return value == null
     ? "Any time"
     : formatProjectTime(value, project.granularity ?? "minute").replace("T", " ");
@@ -133,7 +133,17 @@ export class OmbProjectsPage extends DialogBase<Extract<DialogRequest, { type: "
                         >
                           <span class="font-semibold block truncate">${item.name || "Untitled project"}</span>
                           <span class="text-xs text-base-content/70 block mt-1">
-                            ${dateLabel(item.start_time, item)} – ${dateLabel(item.end_time, item)}
+                            ${
+                              projectRanges(item).length
+                                ? projectRanges(item).map(
+                                    (range) =>
+                                      html`<span class="block">
+                                        ${dateLabel(range.start_time, range)} –
+                                        ${dateLabel(range.end_time, range)}
+                                      </span>`,
+                                  )
+                                : "No capture range"
+                            }
                           </span>
                           ${item.archived ? html`<span class="badge badge-ghost badge-xs mt-1">Archived</span>` : nothing}
                         </button>

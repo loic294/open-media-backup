@@ -1,5 +1,6 @@
 import { html, nothing } from "lit";
-import type { Project, ProjectGranularity } from "../../api/types";
+import type { Project, ProjectCaptureRange, ProjectGranularity } from "../../api/types";
+import { projectRanges, withProjectRanges } from "../../state/projects";
 import { formatProjectTime, localProjectRange, parseProjectTime } from "../../utils/project-time";
 
 export function projectRangeFields(
@@ -7,8 +8,90 @@ export function projectRangeFields(
   change: (project: Project) => void,
   reportError: (message: string) => void,
 ) {
+  const ranges = projectRanges(project);
+  const editable = ranges.length
+    ? ranges
+    : [
+        {
+          start_time: null,
+          end_time: null,
+          granularity: project.granularity ?? "day",
+          range_is_exact: true,
+        },
+      ];
+  return html`<section class="flex flex-col gap-3">
+    <div>
+      <h4 class="font-medium">Capture-time ranges</h4>
+      <p class="text-sm text-base-content/60">
+        Dates and times use this machine's timezone (${Intl.DateTimeFormat().resolvedOptions().timeZone}).
+        Saved in UTC. Both bounds are inclusive. Files match any range; dates between ranges are excluded.
+        Leave both bounds empty for no range.
+      </p>
+    </div>
+    ${editable.map(
+      (range, index) =>
+        html`<section
+          class="flex flex-col gap-3 rounded-field border border-base-300 p-3"
+          aria-label=${`Capture range ${index + 1}`}
+        >
+          <div class="flex items-center justify-between gap-3">
+            <h5 class="font-medium">Range ${index + 1}</h5>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              aria-label=${`Remove capture range ${index + 1}`}
+              @click=${() =>
+                change(
+                  withProjectRanges(
+                    project,
+                    editable.filter((_, i) => i !== index),
+                  ),
+                )}
+            >
+              Remove
+            </button>
+          </div>
+          ${captureRangeFields(
+            range,
+            (updated) =>
+              change(
+                withProjectRanges(
+                  project,
+                  editable.map((item, i) => (i === index ? updated : item)),
+                ),
+              ),
+            reportError,
+          )}
+        </section>`,
+    )}
+    <button
+      type="button"
+      class="btn btn-sm self-start"
+      @click=${() =>
+        change(
+          withProjectRanges(project, [
+            ...editable,
+            {
+              start_time: null,
+              end_time: null,
+              granularity: "day",
+              range_is_exact: true,
+            },
+          ]),
+        )}
+    >
+      Add date range
+    </button>
+  </section>`;
+}
+
+function captureRangeFields(
+  project: ProjectCaptureRange,
+  change: (range: ProjectCaptureRange) => void,
+  reportError: (message: string) => void,
+) {
   const granularity = project.granularity ?? "minute";
-  const update = (action: () => Project) => {
+  const update = (action: () => ProjectCaptureRange) => {
     try {
       change(action());
       return true;
@@ -18,13 +101,6 @@ export function projectRangeFields(
     }
   };
   return html`<section class="flex flex-col gap-3">
-    <div>
-      <h4 class="font-medium">Capture-time range</h4>
-      <p class="text-sm text-base-content/60">
-        Dates and times use this machine's timezone (${Intl.DateTimeFormat().resolvedOptions().timeZone}).
-        Saved in UTC. Both bounds are inclusive; leave both empty for no range.
-      </p>
-    </div>
     <fieldset class="fieldset">
       <legend class="fieldset-legend">Date precision</legend>
       <select
