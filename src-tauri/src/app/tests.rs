@@ -27,6 +27,24 @@ fn wait_idle(core: &AppCore) {
 }
 
 #[test]
+fn source_format_folders_save_rejects_invalid_paths_without_changing_configuration() {
+    use super::entities::save_entity;
+    let fx = Fixture::new();
+    let mut source = fx.source.clone();
+    source.format_folders = vec!["DCIM/100MEDIA".into(), "Video Files/Clips".into()];
+    save_entity(&fx.store, "source", serde_json::to_value(&source).unwrap()).unwrap();
+    assert_eq!(fx.store.get::<Source>("src").unwrap(), Some(source.clone()));
+    let mut invalid = source.clone();
+    invalid.format_folders = vec!["../escape".into()];
+    assert!(
+        save_entity(&fx.store, "source", serde_json::to_value(invalid).unwrap())
+            .unwrap_err()
+            .contains("Invalid format folder")
+    );
+    assert_eq!(fx.store.get::<Source>("src").unwrap(), Some(source));
+}
+
+#[test]
 fn safe_copy_rules_require_local_mapping_context_and_sync_as_device() {
     use crate::domain::{Device, DeviceMapping, FileRule, RuleAction, RuleSyntax};
     use crate::plan::WorkspaceContext;

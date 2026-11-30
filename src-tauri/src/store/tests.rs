@@ -10,6 +10,36 @@ fn space(id: &str, name: &str) -> Space {
 }
 
 #[test]
+fn format_folders_persist_sync_and_can_be_cleared() {
+    use crate::domain::Source;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sources.sqlite");
+    let store = Store::open(&path).unwrap();
+    let mut source = Source {
+        id: "source".into(),
+        format_folders: vec!["DCIM/100MEDIA".into(), "Video Files/Clips".into()],
+        ..Default::default()
+    };
+    store.put(&source).unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.get::<Source>("source").unwrap(), Some(source.clone()));
+    let peer = Store::open_in_memory().unwrap();
+    peer.apply_remote(&store.ops_since(&VersionVector::new(), 1000).unwrap())
+        .unwrap();
+    assert_eq!(peer.get::<Source>("source").unwrap(), Some(source.clone()));
+    source.format_folders.clear();
+    store.put(&source).unwrap();
+    peer.apply_remote(
+        &store
+            .ops_since(&peer.version_vector().unwrap(), 1000)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(peer.get::<Source>("source").unwrap(), Some(source));
+}
+
+#[test]
 fn format_name_persists_and_syncs_independently_of_device_name() {
     use crate::domain::Device;
     let dir = tempfile::tempdir().unwrap();

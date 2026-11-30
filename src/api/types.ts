@@ -120,6 +120,8 @@ export interface Source {
   backup_name?: string;
   path_template: string;
   offer_wipe: boolean;
+  /** Device-root-relative folders recreated after quick format; absent means none. */
+  format_folders?: string[];
   position: number;
   /** Missing in older snapshots means all projects. */
   project_scope?: ProjectScope;

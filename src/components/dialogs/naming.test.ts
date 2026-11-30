@@ -17,8 +17,9 @@ describe("task naming settings", () => {
     vi.restoreAllMocks();
   });
 
-  async function renderSource() {
+  async function renderSource(formatFolders?: string[]) {
     store.snapshot = demoSnapshot();
+    if (formatFolders) store.snapshot.sources[0].format_folders = formatFolders;
     dialog = new OmbSourceDialog();
     dialog.request = { type: "source-settings", sourceId: "s1" };
     document.body.append(dialog);
@@ -97,5 +98,57 @@ describe("task naming settings", () => {
     const open = vi.spyOn(store, "open");
     [...sourceDialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Remove")!.click();
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ title: "Remove Only these photos?" }));
+  });
+
+  it("edits, saves and clears per-source format folders without changing the source backup path", async () => {
+    const sourceDialog = await renderSource();
+    const originalPath = store.snapshot!.sources[0].path_template;
+    const field = sourceDialog.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(field.value).toBe("");
+    const save = vi.spyOn(store, "save").mockResolvedValue(true);
+    field.value = " DCIM/100MEDIA \n\nVideo Files\\Clips\nDCIM/100MEDIA";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await sourceDialog.updateComplete;
+    await sourceDialog.querySelector("omb-modal")!.updateComplete;
+    [...sourceDialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Save")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(save).toHaveBeenLastCalledWith(
+      "source",
+      expect.objectContaining({
+        format_folders: ["DCIM/100MEDIA", "Video Files/Clips"],
+        path_template: originalPath,
+      }),
+    );
+    field.value = "";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await sourceDialog.updateComplete;
+    await sourceDialog.querySelector("omb-modal")!.updateComplete;
+    [...sourceDialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Save")!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(save).toHaveBeenLastCalledWith("source", expect.objectContaining({ format_folders: [] }));
+  });
+
+  it("blocks saving invalid format folders and displays the reason", async () => {
+    const sourceDialog = await renderSource();
+    const save = vi.spyOn(store, "save");
+    const field = sourceDialog.querySelector<HTMLTextAreaElement>("textarea")!;
+    field.value = "../outside";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await sourceDialog.updateComplete;
+    await sourceDialog.querySelector("omb-modal")!.updateComplete;
+    const button = [...sourceDialog.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Save",
+    )!;
+    expect(button.disabled).toBe(true);
+    expect(sourceDialog.querySelector('[role="alert"]')?.textContent).toContain("Invalid format folder");
+    button.click();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("loads saved folders when reopening source settings", async () => {
+    const sourceDialog = await renderSource(["DCIM/100MEDIA", "Video Files/Clips"]);
+    expect(sourceDialog.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe(
+      "DCIM/100MEDIA\nVideo Files/Clips",
+    );
   });
 });

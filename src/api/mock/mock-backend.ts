@@ -25,6 +25,7 @@ import { expandTemplate, previewVars, templateVars } from "../../utils/template"
 import { manuallyWipedCounts } from "./manual-wipe";
 import { mockSafeCopyDetails } from "./safe-copies";
 import { MockHashServers } from "./hash-servers";
+import { formatFolderError } from "../../utils/format-folders";
 
 const COLLECTION: Record<EntityKind, keyof Snapshot> = {
   space: "spaces",
@@ -380,6 +381,10 @@ export function createMockBackend(
   const backend: Backend = {
     getSnapshot: async () => structuredClone(snapshot),
     saveEntity: async (kind, entity) => {
+      if (kind === "source" && "format_folders" in entity) {
+        const error = formatFolderError(entity.format_folders ?? []);
+        if (error) throw new Error(error);
+      }
       if (kind === "space" && "final_copies_required" in entity) {
         const required = entity.final_copies_required;
         if (

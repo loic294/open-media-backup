@@ -57,6 +57,7 @@ export function newSource(spaceId: string, deviceId: string, position: number): 
     backup_name: "",
     path_template: "",
     offer_wipe: true,
+    format_folders: [],
     position,
     project_scope: { mode: "all" },
   };

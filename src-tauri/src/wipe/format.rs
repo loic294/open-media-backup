@@ -1,6 +1,50 @@
-use crate::domain::Device;
+use crate::domain::{Device, Source};
+use crate::paths::join_relative;
+use crate::store::Store;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+pub(super) fn format_folders(store: &Store, device_id: &str) -> Result<Vec<String>, String> {
+    let sources = store.list::<Source>().map_err(|e| e.to_string())?;
+    let mut folders = std::collections::BTreeSet::new();
+    for source in sources
+        .iter()
+        .filter(|source| source.device_id == device_id)
+    {
+        source.validate_format_folders()?;
+        folders.extend(source.format_folders.iter().cloned());
+    }
+    Ok(folders.into_iter().collect())
+}
+
+pub(super) fn recreate_folders(root: &Path, folders: &[String]) -> Result<(), String> {
+    for folder in folders {
+        crate::domain::validate_format_folder(folder)?;
+    }
+    if !root.is_dir() {
+        return Err("formatted volume is not mounted".into());
+    }
+    for folder in folders {
+        let path = join_relative(root, folder);
+        let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
+        let mut current = root.to_path_buf();
+        for component in relative.components() {
+            current.push(component);
+            let result = match std::fs::symlink_metadata(&current) {
+                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(()),
+                Ok(_) => Err(std::io::Error::other(
+                    "path is not a directory or is a symlink",
+                )),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&current),
+                Err(e) => Err(e),
+            };
+            result.map_err(|e| {
+                format!("volume was formatted, but could not recreate folder {folder:?}: {e}")
+            })?;
+        }
+    }
+    Ok(())
+}
 
 /// Volume labels are limited (exFAT: 11 chars on macOS diskutil, 15 on Windows).
 fn label(name: &str) -> String {
@@ -115,6 +159,64 @@ pub(super) fn quick_format(root: &Path, device: &Device) -> Result<FormattedVolu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_folders_collects_all_sources_on_only_the_formatted_device() {
+        let store = Store::open_in_memory().unwrap();
+        for (id, space_id, device_id, paths) in [
+            ("a", "one", "card", vec!["DCIM/100MEDIA", "PRIVATE/Clips"]),
+            (
+                "b",
+                "two",
+                "card",
+                vec!["DCIM/100MEDIA", "Video Files/Clips"],
+            ),
+            ("c", "one", "other", vec!["Other"]),
+        ] {
+            store
+                .put(&Source {
+                    id: id.into(),
+                    space_id: space_id.into(),
+                    device_id: device_id.into(),
+                    format_folders: paths.into_iter().map(str::to_owned).collect(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let folders = format_folders(&store, "card").unwrap();
+        assert_eq!(
+            folders,
+            ["DCIM/100MEDIA", "PRIVATE/Clips", "Video Files/Clips"]
+        );
+        let volume = tempfile::tempdir().unwrap();
+        recreate_folders(volume.path(), &folders).unwrap();
+        recreate_folders(volume.path(), &folders).unwrap();
+        for folder in &folders {
+            assert!(join_relative(volume.path(), folder).is_dir());
+        }
+        assert!(!volume.path().join("Other").exists());
+    }
+
+    #[test]
+    fn format_folders_errors_do_not_create_missing_mounts_or_follow_symlinks() {
+        let volume = tempfile::tempdir().unwrap();
+        let missing = volume.path().join("missing mount");
+        assert!(recreate_folders(&missing, &["DCIM".into()]).is_err());
+        assert!(!missing.exists());
+        std::fs::write(volume.path().join("PRIVATE"), b"file").unwrap();
+        assert!(recreate_folders(volume.path(), &["PRIVATE/Clips".into()])
+            .unwrap_err()
+            .contains("volume was formatted"));
+        assert!(recreate_folders(volume.path(), &["DCIM".into(), "../escape".into()]).is_err());
+        assert!(!volume.path().join("DCIM").exists());
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), volume.path().join("link")).unwrap();
+            assert!(recreate_folders(volume.path(), &["link/Clips".into()]).is_err());
+            assert!(!outside.path().join("Clips").exists());
+        }
+    }
 
     #[test]
     fn format_name_labels_are_safe() {

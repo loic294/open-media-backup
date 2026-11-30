@@ -50,6 +50,44 @@ fn backed_up() -> Fixture {
 }
 
 #[test]
+fn format_folders_are_validated_before_erasing_and_ignored_by_delete_files() {
+    let fx = backed_up();
+    let sibling = crate::domain::Source {
+        id: "sibling".into(),
+        format_folders: vec!["../escape".into()],
+        ..fx.source.clone()
+    };
+    fx.store.put(&sibling).unwrap();
+    assert!(wipe(
+        &fx.store,
+        &fx.resolver,
+        "project",
+        "src",
+        WipeMethod::QuickFormat,
+        true,
+        &handle()
+    )
+    .unwrap_err()
+    .contains("Invalid format folder"));
+    assert!(fx.card_dir.path().join("DCIM/A.JPG").exists());
+    let mut source = fx.source.clone();
+    source.format_folders = vec!["New Folder/Clips".into()];
+    fx.store.put(&source).unwrap();
+    wipe(
+        &fx.store,
+        &fx.resolver,
+        "project",
+        "src",
+        WipeMethod::DeleteFiles,
+        true,
+        &handle(),
+    )
+    .unwrap();
+    assert!(!fx.card_dir.path().join("DCIM/A.JPG").exists());
+    assert!(!fx.card_dir.path().join("New Folder").exists());
+}
+
+#[test]
 fn delete_wipe_preserves_excluded_unknown_and_changed_files_without_affecting_transfers() {
     use crate::domain::{FileRule, RuleAction, RuleSyntax};
     let fx = backed_up();

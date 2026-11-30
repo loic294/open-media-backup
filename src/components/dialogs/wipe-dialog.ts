@@ -65,7 +65,7 @@ export class OmbWipeDialog extends DialogBase<Extract<DialogRequest, { type: "wi
       [
         "quick_format",
         "Quick format (exFAT)",
-        "Erases the whole card, including files that were never backed up. Best done in the camera for optimal performance.",
+        "Erases the whole card, including files that were never backed up, then recreates configured folders from this device's sources. Best done in the camera for optimal performance.",
       ],
     ];
     return options.map(

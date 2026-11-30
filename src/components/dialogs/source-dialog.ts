@@ -6,6 +6,7 @@ import { newSource } from "../../state/factories";
 import { deviceById, mappingFor, nextPosition, spaceSources } from "../../state/selectors";
 import { previewVars } from "../../utils/template";
 import { sourceBackupName, sourceTaskName } from "../../utils/names";
+import { formatFolderError, parseFormatFolders } from "../../utils/format-folders";
 import { DialogBase } from "./dialog-base";
 import "../form/device-field";
 import "../form/template-input";
@@ -13,6 +14,7 @@ import "../form/template-input";
 @customElement("omb-source-dialog")
 export class OmbSourceDialog extends DialogBase<Extract<DialogRequest, { type: "source-settings" }>> {
   @state() private draft!: Source;
+  @state() private folderText = "";
 
   override connectedCallback(): void {
     super.connectedCallback();
@@ -21,6 +23,7 @@ export class OmbSourceDialog extends DialogBase<Extract<DialogRequest, { type: "
     this.draft = existing
       ? structuredClone(existing)
       : newSource(space!.id, "", nextPosition(spaceSources(snapshot!, space!.id)));
+    this.folderText = (this.draft.format_folders ?? []).join("\n");
   }
 
   get #isNew() {
@@ -28,11 +31,18 @@ export class OmbSourceDialog extends DialogBase<Extract<DialogRequest, { type: "
   }
 
   async #save() {
+    const format_folders = parseFormatFolders(this.folderText);
+    const error = formatFolderError(format_folders);
+    if (error) {
+      this.store.toast("error", error);
+      return;
+    }
     const previous = this.store.snapshot;
     await this.store.save("source", {
       ...this.draft,
       task_name: this.draft.task_name?.trim() ?? "",
       backup_name: this.draft.backup_name?.trim() ?? "",
+      format_folders,
     });
     if (this.store.snapshot === previous) return;
     this.dismiss();
@@ -58,6 +68,7 @@ export class OmbSourceDialog extends DialogBase<Extract<DialogRequest, { type: "
     if (!snapshot || !space) return nothing;
     const d = this.draft;
     const device = deviceById(snapshot, d.device_id);
+    const folderError = formatFolderError(parseFormatFolders(this.folderText));
     const set = (patch: Partial<Source>) => (this.draft = { ...d, ...patch });
     const projects = snapshot.projects.filter((p) => p.space_id === space.id && !p.archived);
     const scope = d.project_scope ?? { mode: "all" as const };
@@ -138,6 +149,30 @@ export class OmbSourceDialog extends DialogBase<Extract<DialogRequest, { type: "
                     </span>
                   </span>
                 </label>
+                <fieldset class="fieldset">
+                  <legend class="fieldset-legend">Folders to recreate after format</legend>
+                  <textarea
+                    aria-label="Folders to recreate after format"
+                    aria-describedby="omb-format-folders-help"
+                    aria-invalid=${folderError ? "true" : "false"}
+                    class="textarea w-full"
+                    rows="4"
+                    .value=${this.folderText}
+                    placeholder=${"DCIM/100MEDIA\nPRIVATE/Clips"}
+                    @input=${(e: Event) => (this.folderText = (e.target as HTMLTextAreaElement).value)}
+                  ></textarea>
+                  <p id="omb-format-folders-help" class="label whitespace-normal">
+                    One folder path per line, relative to the device root, not the source folder. Nested
+                    folders and their parents are created after Quick format (exFAT). Folders from all sources
+                    on this device are recreated. Leave blank for none. Delete backed-up files and formatting
+                    outside this app are unchanged.
+                  </p>
+                  ${
+                    folderError
+                      ? html`<p role="alert" class="text-sm text-error">${folderError}</p>`
+                      : nothing
+                  }
+                </fieldset>
               `
             : nothing
         }
@@ -208,7 +243,7 @@ export class OmbSourceDialog extends DialogBase<Extract<DialogRequest, { type: "
     const actions = html`
       ${this.#isNew ? nothing : html`<button class="btn btn-ghost text-error mr-auto" @click=${() => this.#delete()}><omb-icon name="trash"></omb-icon>Remove</button>`}
       <button class="btn btn-ghost" @click=${() => this.dismiss()}>Cancel</button>
-      <button class="btn btn-primary" ?disabled=${!device} @click=${() => this.#save()}>
+      <button class="btn btn-primary" ?disabled=${!device || !!folderError} @click=${() => this.#save()}>
         ${this.#isNew ? "Add source" : "Save"}
       </button>
     `;

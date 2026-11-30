@@ -76,7 +76,12 @@ fn validate_save(store: &Store, kind: &str, value: &Value) -> Result<()> {
             project.capture_ranges()?;
             replace(&mut projects, value)?;
         }
-        "source" => replace(&mut sources, value)?,
+        "source" => {
+            let source: Source = serde_json::from_value(value.clone())
+                .map_err(|e| format!("invalid source: {e}"))?;
+            source.validate_format_folders()?;
+            replace(&mut sources, value)?;
+        }
         "destination" => {
             let destination: Destination =
                 serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;

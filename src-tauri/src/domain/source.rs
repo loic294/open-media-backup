@@ -35,12 +35,21 @@ pub struct Source {
     /// Folder relative to the device root; may contain `{variables}`.
     pub path_template: String,
     pub offer_wipe: bool,
+    /// Device-root-relative folders recreated after quick format.
+    pub format_folders: Vec<String>,
     pub position: i64,
     pub project_scope: ProjectScope,
 }
 impl_entity!(Source, Source);
 
 impl Source {
+    pub fn validate_format_folders(&self) -> Result<(), String> {
+        for folder in &self.format_folders {
+            validate_format_folder(folder)?;
+        }
+        Ok(())
+    }
+
     pub fn resolved_task_name<'a>(&'a self, device: &'a super::Device) -> &'a str {
         let name = self.task_name.trim();
         if name.is_empty() {
@@ -72,5 +81,76 @@ impl Source {
             }
         }
         Ok(())
+    }
+}
+
+pub(crate) fn validate_format_folder(folder: &str) -> Result<(), String> {
+    let invalid = || {
+        format!("Invalid format folder {folder:?}: use a relative folder path with / separators and portable folder names")
+    };
+    omb_hash::protocol::validate_relative(folder).map_err(|_| invalid())?;
+    if folder.is_empty()
+        || folder
+            .chars()
+            .any(|c| c.is_control() || "<>\"|?*".contains(c))
+        || folder.split('/').any(|part| {
+            let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
+            part.is_empty()
+                || part == "."
+                || part.ends_with(['.', ' '])
+                || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                || ["COM", "LPT"].iter().any(|prefix| {
+                    stem.strip_prefix(prefix).is_some_and(|suffix| {
+                        matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+                    })
+                })
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_folders_default_empty_and_validate_portable_relative_paths() {
+        let source: Source = serde_json::from_str(r#"{"id":"legacy"}"#).unwrap();
+        assert!(source.format_folders.is_empty());
+        for valid in [
+            "DCIM/100MEDIA",
+            "Video Files/Clips",
+            "dcim/Photos",
+            "DCIM/Photos",
+        ] {
+            validate_format_folder(valid).unwrap();
+        }
+        for invalid in [
+            "",
+            "/DCIM",
+            "../escape",
+            "DCIM/../escape",
+            "./DCIM",
+            "DCIM//Photos",
+            "DCIM\\Photos",
+            "C:/DCIM",
+            "C:\\DCIM",
+            "\\\\server\\share",
+            "//server/share",
+            "\\\\?\\C:\\DCIM",
+            "DCIM/",
+            "Clips.",
+            "Clips ",
+            "CON",
+            "aux.txt",
+            "COM1",
+            "LPT9.txt",
+            "bad*name",
+            "bad\0name",
+        ] {
+            assert!(validate_format_folder(invalid).is_err(), "{invalid:?}");
+        }
     }
 }

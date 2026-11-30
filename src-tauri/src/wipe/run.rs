@@ -1,4 +1,4 @@
-use super::format::quick_format;
+use super::format::{format_folders, quick_format, recreate_folders, FormattedVolume};
 use super::plan::{assess, Assessed};
 use crate::domain::FileCopy;
 use crate::hashing::hash_file;
@@ -62,6 +62,12 @@ pub fn wipe(
             .unwrap_or_else(|| "Wiping is disabled for this source".into()));
     }
     let root = assessment.root.clone().ok_or("device is not connected")?;
+    // Validate every source's folder list before any destructive operation.
+    let folders = if method == WipeMethod::QuickFormat {
+        format_folders(store, &device.id)?
+    } else {
+        Vec::new()
+    };
     let known: Vec<(String, Option<String>)> = assessment
         .known
         .iter()
@@ -155,17 +161,7 @@ pub fn wipe(
                 .copies_under(&device.id, "")
                 .map(|c| mark_removed(&c.file_id, &device.id, &c.path))
                 .collect();
-            // The erase succeeded; retire old copies even if remount/relink fails.
-            store.put_all(&removed).map_err(|e| e.to_string())?;
-            let mounted_root = formatted.mounted_root()?;
-            crate::devices::relink_device(
-                store,
-                &device.id,
-                mounted_root
-                    .to_str()
-                    .ok_or("volume path is not valid UTF-8")?,
-            )
-            .map_err(|e| format!("volume was formatted, but could not be relinked: {e}"))?;
+            finish_format(store, &device.id, &removed, formatted, &folders)?;
             if !verify_before_wipe {
                 handle.update(|j| j.files_done = j.files_total);
             }
@@ -173,6 +169,27 @@ pub fn wipe(
         }
     };
     store.put_all(&removed).map_err(|e| e.to_string())
+}
+
+fn finish_format(
+    store: &Store,
+    device_id: &str,
+    removed: &[FileCopy],
+    formatted: FormattedVolume,
+    folders: &[String],
+) -> Result<(), String> {
+    // The erase succeeded; retire old copies even if remount/relink/recreation fails.
+    store.put_all(removed).map_err(|e| e.to_string())?;
+    let mounted_root = formatted.mounted_root()?;
+    crate::devices::relink_device(
+        store,
+        device_id,
+        mounted_root
+            .to_str()
+            .ok_or("volume path is not valid UTF-8")?,
+    )
+    .map_err(|e| format!("volume was formatted, but could not be relinked: {e}"))?;
+    recreate_folders(&mounted_root, folders)
 }
 
 fn mark_removed(file_id: &str, device_id: &str, path: &str) -> FileCopy {
@@ -183,5 +200,54 @@ fn mark_removed(file_id: &str, device_id: &str, path: &str) -> FileCopy {
         path: path.into(),
         verified_at: chrono::Utc::now().timestamp_millis(),
         removed: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::DeviceMapping;
+    use crate::testing::Fixture;
+
+    #[test]
+    fn format_folders_recreated_on_new_mount_and_old_copies_retired_even_on_failure() {
+        for fail in [false, true] {
+            let fx = Fixture::new();
+            let mounted = tempfile::tempdir().unwrap();
+            let folders = vec!["Video Files/Clips".into(), "DCIM/100MEDIA".into()];
+            if fail {
+                std::fs::write(mounted.path().join("DCIM"), b"not a folder").unwrap();
+            }
+            let removed = mark_removed("file", &fx.card.id, "DCIM/A.JPG");
+            let result = finish_format(
+                &fx.store,
+                &fx.card.id,
+                std::slice::from_ref(&removed),
+                FormattedVolume::MountPoint(mounted.path().into()),
+                &folders,
+            );
+            if fail {
+                assert!(result.unwrap_err().contains("could not recreate folder"));
+            } else {
+                result.unwrap();
+                assert!(mounted.path().join("DCIM/100MEDIA").is_dir());
+                assert!(mounted.path().join("Video Files/Clips").is_dir());
+            }
+            assert!(!fx.card_dir.path().join("Video Files/Clips").exists());
+            assert_eq!(
+                fx.store.get::<FileCopy>(&removed.id).unwrap(),
+                Some(removed)
+            );
+            let mapping = fx
+                .store
+                .get::<DeviceMapping>(&format!("{}@{}", fx.card.id, fx.store.computer_id()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                std::fs::canonicalize(mapping.root_path).unwrap(),
+                std::fs::canonicalize(mounted.path()).unwrap(),
+            );
+            assert!(crate::devices::read_marker(mounted.path()).is_some());
+        }
     }
 }
