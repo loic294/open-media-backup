@@ -1,19 +1,3 @@
-export interface Env {
-  GITHUB_TOKEN?: string;
-}
-
-interface GitHubAsset {
-  name: string;
-  url: string;
-  browser_download_url: string;
-}
-
-interface GitHubRelease {
-  body?: string | null;
-  published_at?: string | null;
-  assets: GitHubAsset[];
-}
-
 interface PlatformInfo {
   url: string;
   signature: string;
@@ -27,7 +11,7 @@ interface LatestManifest {
 }
 
 const REPO = "loic294/open-media-backup";
-const API_BASE = "https://api.github.com";
+const RELEASE_DOWNLOAD_BASE = `https://github.com/${REPO}/releases/latest/download`;
 const USER_AGENT = "open-media-backup-update-proxy";
 const CACHE_SECONDS = 300;
 
@@ -84,19 +68,12 @@ export function selectPlatform(manifest: LatestManifest, target: string, arch: s
   return manifest.platforms[`${target}-${arch}`] ?? null;
 }
 
-function githubHeaders(env: Env, accept = "application/vnd.github+json"): HeadersInit {
-  const headers: Record<string, string> = {
-    Accept: accept,
-    "User-Agent": USER_AGENT,
-    "X-GitHub-Api-Version": "2022-11-28",
-  };
-  if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
-  return headers;
-}
-
-async function fetchWithCache(url: string, env: Env, accept?: string): Promise<Response> {
-  const cache = caches.default;
-  const request = new Request(url, { headers: githubHeaders(env, accept) });
+async function fetchWithCache(url: string): Promise<Response> {
+  const cache = await caches.open("release-manifest");
+  const request = new Request(url, {
+    headers: { "User-Agent": USER_AGENT, Accept: "application/octet-stream" },
+    redirect: "follow",
+  });
   const cached = await cache.match(request);
   if (cached) return cached;
   const response = await fetch(request);
@@ -107,21 +84,8 @@ async function fetchWithCache(url: string, env: Env, accept?: string): Promise<R
   return cacheable;
 }
 
-async function latestRelease(env: Env): Promise<GitHubRelease> {
-  const response = await fetchWithCache(`${API_BASE}/repos/${REPO}/releases/latest`, env);
-  if (!response.ok) throw new Error(`GitHub latest release request failed: ${response.status}`);
-  return response.json();
-}
-
-// browser_download_url is not subject to the REST API rate limit, which shared Worker IPs exhaust quickly.
-async function fetchReleaseAsset(asset: GitHubAsset, env: Env): Promise<Response> {
-  return fetchWithCache(asset.browser_download_url, env, "application/octet-stream");
-}
-
-async function latestManifest(release: GitHubRelease, env: Env): Promise<LatestManifest> {
-  const asset = release.assets.find((item) => item.name === "latest.json");
-  if (!asset) throw new Error("latest.json asset not found on latest release");
-  const response = await fetchReleaseAsset(asset, env);
+async function latestManifest(): Promise<LatestManifest> {
+  const response = await fetchWithCache(`${RELEASE_DOWNLOAD_BASE}/latest.json`);
   if (!response.ok) throw new Error(`latest.json download failed: ${response.status}`);
   return response.json();
 }
@@ -133,12 +97,11 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-async function updateResponse(request: Request, env: Env, parts: string[]): Promise<Response> {
+async function updateResponse(request: Request, parts: string[]): Promise<Response> {
   const [target, arch, currentVersion] = parts.map(decodeURIComponent);
   if (!target || !arch || !currentVersion) return new Response("Not found", { status: 404 });
 
-  const release = await latestRelease(env);
-  const manifest = await latestManifest(release, env);
+  const manifest = await latestManifest();
   if (compareSemver(manifest.version, currentVersion) <= 0) return new Response(null, { status: 204 });
 
   const platform = selectPlatform(manifest, target, arch);
@@ -148,18 +111,15 @@ async function updateResponse(request: Request, env: Env, parts: string[]): Prom
   const downloadUrl = new URL(`/download/${encodeURIComponent(assetName)}`, request.url);
   return json({
     version: manifest.version,
-    notes: manifest.notes ?? release.body ?? null,
-    pub_date: manifest.pub_date ?? release.published_at ?? null,
+    notes: manifest.notes ?? null,
+    pub_date: manifest.pub_date ?? null,
     url: downloadUrl.toString(),
     signature: platform.signature,
   });
 }
 
-async function downloadResponse(assetName: string, env: Env): Promise<Response> {
-  const release = await latestRelease(env);
-  const asset = release.assets.find((item) => item.name === assetName);
-  if (!asset) return new Response("Asset not found", { status: 404 });
-  const response = await fetch(asset.browser_download_url, {
+async function downloadResponse(assetName: string): Promise<Response> {
+  const response = await fetch(`${RELEASE_DOWNLOAD_BASE}/${encodeURIComponent(assetName)}`, {
     headers: { "User-Agent": USER_AGENT },
     redirect: "follow",
   });
@@ -168,7 +128,7 @@ async function downloadResponse(assetName: string, env: Env): Promise<Response> 
   const headers = new Headers({
     "Content-Type": response.headers.get("Content-Type") ?? "application/octet-stream",
     "Content-Disposition":
-      response.headers.get("Content-Disposition") ?? `attachment; filename="${asset.name}"`,
+      response.headers.get("Content-Disposition") ?? `attachment; filename="${assetName}"`,
     "Cache-Control": "private, max-age=60",
   });
   const contentLength = response.headers.get("Content-Length");
@@ -177,13 +137,13 @@ async function downloadResponse(assetName: string, env: Env): Promise<Response> 
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, _env: unknown): Promise<Response> {
     try {
       const url = new URL(request.url);
       if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
       const parts = url.pathname.split("/").filter(Boolean);
-      if (parts[0] === "download" && parts[1]) return await downloadResponse(decodeURIComponent(parts[1]), env);
-      if (parts.length === 3) return await updateResponse(request, env, parts);
+      if (parts[0] === "download" && parts[1]) return await downloadResponse(decodeURIComponent(parts[1]));
+      if (parts.length === 3) return await updateResponse(request, parts);
       return new Response("Not found", { status: 404 });
     } catch (error) {
       return new Response(error instanceof Error ? error.message : String(error), { status: 500 });

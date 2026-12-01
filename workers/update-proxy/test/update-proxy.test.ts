@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { assetNameFromUrl, compareSemver, selectPlatform } from "../src/index";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import worker, { assetNameFromUrl, compareSemver, selectPlatform } from "../src/index";
 
 describe("compareSemver", () => {
   it("sorts normal versions and ignores a leading v", () => {
@@ -38,5 +38,87 @@ describe("selectPlatform", () => {
     expect(
       assetNameFromUrl("https://example.com/releases/download/v0.2.0/Open%20Media%20Backup.dmg?download=1"),
     ).toBe("Open Media Backup.dmg");
+  });
+});
+
+describe("public release routes", () => {
+  const releaseBase = "https://github.com/loic294/open-media-backup/releases/latest/download";
+  const manifest = {
+    version: "0.1.43",
+    notes: "Release notes",
+    pub_date: "2026-11-30T05:59:12Z",
+    platforms: {
+      "darwin-aarch64": {
+        url: "https://github.com/loic294/open-media-backup/releases/download/v0.1.43/Open.Media.Backup_universal.app.tar.gz",
+        signature: "signed-update",
+      },
+    },
+  };
+  const fetchMock = vi.fn<typeof fetch>();
+  const cachePut = vi.fn().mockResolvedValue(undefined);
+
+  beforeEach(() => {
+    vi.stubGlobal("caches", {
+      open: vi.fn().mockResolvedValue({
+        match: vi.fn().mockResolvedValue(undefined),
+        put: cachePut,
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    fetchMock.mockImplementation(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.startsWith("https://api.github.com/"))
+        return new Response("API rate limit exceeded", { status: 403 });
+      if (url === `${releaseBase}/latest.json`) return Response.json(manifest);
+      if (url === `${releaseBase}/Open.Media.Backup_universal.app.tar.gz`)
+        return new Response("installer", { headers: { "Content-Type": "application/gzip" } });
+      return new Response("Not found", { status: 404 });
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetAllMocks();
+  });
+
+  it("reports up to date even when the GitHub REST API is rate-limited", async () => {
+    const response = await worker.fetch(new Request("https://updates.test/darwin/aarch64/0.1.43"), {});
+    expect(response.status).toBe(204);
+    expect(await response.text()).toBe("");
+  });
+
+  it("serves signed update metadata without the REST API", async () => {
+    const response = await worker.fetch(new Request("https://updates.test/darwin/aarch64/0.1.42"), {});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      version: manifest.version,
+      notes: manifest.notes,
+      pub_date: manifest.pub_date,
+      url: "https://updates.test/download/Open.Media.Backup_universal.app.tar.gz",
+      signature: "signed-update",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const request = fetchMock.mock.calls[0][0];
+    expect(request instanceof Request && request.url).toBe(`${releaseBase}/latest.json`);
+    expect(cachePut).toHaveBeenCalledOnce();
+  });
+
+  it("streams installers without querying the REST API", async () => {
+    const response = await worker.fetch(
+      new Request("https://updates.test/download/Open.Media.Backup_universal.app.tar.gz"),
+      {},
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("application/gzip");
+    expect(await response.text()).toBe("installer");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not turn a missing release manifest into an up-to-date response", async () => {
+    fetchMock.mockResolvedValue(new Response("Not found", { status: 404 }));
+    const response = await worker.fetch(new Request("https://updates.test/darwin/aarch64/0.1.43"), {});
+    expect(response.status).toBe(500);
+    expect(await response.text()).toContain("latest.json download failed: 404");
+    expect(cachePut).not.toHaveBeenCalled();
   });
 });

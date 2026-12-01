@@ -6,10 +6,10 @@ The app uses `https://update-open-media-backup.loicba.me/:target/:arch/:current_
 
 ## Routes
 
-- `GET /:target/:arch/:current_version` checks the latest `loic294/open-media-backup` GitHub release. It returns `204` when the latest release is not newer or has no `${target}-${arch}` platform, otherwise it returns `{ version, notes, pub_date, url, signature }`.
+- `GET /:target/:arch/:current_version` reads `latest.json` from the latest published `loic294/open-media-backup` GitHub release through the public release-download route. It returns `204` when the latest release is not newer or has no `${target}-${arch}` platform, otherwise it returns `{ version, notes, pub_date, url, signature }`.
 - `GET /download/:assetName` streams the matching release asset through the Worker.
 
-GitHub API responses are cached in the Worker Cache API for about five minutes.
+The release manifest is cached in the Worker Cache API for about five minutes. Checks and installer downloads do not use the GitHub REST API, so they do not depend on its shared-IP rate limit or require a GitHub token. Notes and publication dates come from the release manifest.
 
 ## Development
 
@@ -17,12 +17,6 @@ GitHub API responses are cached in the Worker Cache API for about five minutes.
 npm install
 npx vitest run
 npx wrangler dev
-```
-
-Set an optional `GITHUB_TOKEN` secret to raise GitHub API limits:
-
-```sh
-npx wrangler secret put GITHUB_TOKEN
 ```
 
 Deploy with:
