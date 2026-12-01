@@ -26,6 +26,7 @@ fn handle() -> JobHandle {
             warnings: vec![],
             remote_hash_active: false,
             kind: crate::transfer::JobKind::Transfer,
+            wipe_phase: None,
             pending_conflict: None,
             check_results: None,
         },

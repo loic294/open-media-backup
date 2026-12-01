@@ -18,7 +18,7 @@ pub use copy::{compare_files, copy_resolving, copy_verified, Comparison, CopyErr
 pub(crate) use destination_check::{prepare_destination_check, run_destination_check};
 pub use handle::{
     CheckItem, CheckOutcome, CheckResults, ConflictDecision, ConflictInfo, ConflictQueue,
-    JobHandle, JobKind, JobState, PendingConflict, TransferJob,
+    JobHandle, JobKind, JobState, PendingConflict, TransferJob, WipePhase,
 };
 pub use job::{run_transfer, run_workspace_transfer};
 pub use manager::{JobSpec, ResourceClaim, TransferManager};

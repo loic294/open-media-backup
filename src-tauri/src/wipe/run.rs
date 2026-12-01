@@ -5,7 +5,7 @@ use crate::hashing::hash_file;
 use crate::paths::{join_relative, remove_backup_folder};
 use crate::plan::RootResolver;
 use crate::store::Store;
-use crate::transfer::{JobHandle, JobState};
+use crate::transfer::{JobHandle, JobState, WipePhase};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -42,6 +42,7 @@ pub fn wipe(
     options: impl Into<WipeOptions>,
     handle: &JobHandle,
 ) -> Result<(), String> {
+    handle.update(|j| j.wipe_phase = Some(WipePhase::Preparing));
     let WipeOptions {
         verify_before_wipe,
         bypass_backup_checks,
@@ -99,6 +100,11 @@ pub fn wipe(
         } else {
             JobState::Running
         };
+        j.wipe_phase = Some(if verify_before_wipe {
+            WipePhase::Verifying
+        } else {
+            WipePhase::Preparing
+        });
         if !verify_before_wipe {
             j.warnings
                 .push("File contents were not re-verified before wiping.".into());
@@ -135,6 +141,13 @@ pub fn wipe(
     handle.update(|j| {
         j.state = JobState::Running;
         j.current_file = None;
+        j.files_done = 0;
+        j.bytes_done = 0;
+        j.bytes_total = 0;
+        j.wipe_phase = Some(match method {
+            WipeMethod::DeleteFiles => WipePhase::Deleting,
+            WipeMethod::QuickFormat => WipePhase::Formatting,
+        });
     });
 
     let removed: Vec<FileCopy> = match method {
@@ -142,10 +155,15 @@ pub fn wipe(
             for (path, _) in &known {
                 std::fs::remove_file(join_relative(&root, path))
                     .map_err(|e| format!("{path}: {e}"))?;
-                if !verify_before_wipe {
-                    handle.update(|j| j.files_done += 1);
-                }
+                handle.update(|j| {
+                    j.files_done += 1;
+                    j.current_file = Some(path.clone());
+                });
             }
+            handle.update(|j| {
+                j.wipe_phase = Some(WipePhase::Finishing);
+                j.current_file = None;
+            });
             let _ = remove_backup_folder(&root);
             let deleted_paths: std::collections::HashSet<_> =
                 known.iter().map(|(path, _)| path.as_str()).collect();
@@ -157,14 +175,13 @@ pub fn wipe(
         }
         WipeMethod::QuickFormat => {
             let formatted = quick_format(&root, &device)?;
+            handle.update(|j| j.wipe_phase = Some(WipePhase::Finishing));
             let removed: Vec<_> = catalog
                 .copies_under(&device.id, "")
                 .map(|c| mark_removed(&c.file_id, &device.id, &c.path))
                 .collect();
             finish_format(store, &device.id, &removed, formatted, &folders)?;
-            if !verify_before_wipe {
-                handle.update(|j| j.files_done = j.files_total);
-            }
+            handle.update(|j| j.files_done = j.files_total);
             return Ok(());
         }
     };

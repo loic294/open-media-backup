@@ -343,6 +343,7 @@ fn transfer_creates_backup_marker_and_task_rename_keeps_existing_catalog_and_fil
                 warnings: vec![],
                 remote_hash_active: false,
                 kind: crate::transfer::JobKind::Transfer,
+                wipe_phase: None,
                 pending_conflict: None,
                 check_results: None,
             },

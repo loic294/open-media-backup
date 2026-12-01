@@ -1,6 +1,7 @@
 import type { Destination, DestinationStatus, Flow, FlowStatus, Status, TransferJob } from "../api/types";
 
 import { DEFAULT_TRANSFER_SPEED_BPS, liveTransferSpeed } from "../utils/eta";
+import { formatBytes, percent, plural } from "../utils/format";
 
 /** Used for ETA estimates before a transfer has measured its real speed. */
 export const ASSUMED_SPEED_BPS = DEFAULT_TRANSFER_SPEED_BPS;
@@ -63,6 +64,52 @@ export function isActive(job: TransferJob): boolean {
     job.state === "awaiting_decision" ||
     job.state === "paused"
   );
+}
+
+export function wipeProgress(job: TransferJob): {
+  label: string;
+  percent: number | null;
+  details: string;
+} | null {
+  if (job.kind !== "wipe") return null;
+  if (job.state === "queued") return { label: "Wipe queued", percent: null, details: "Waiting to start" };
+  const phase = job.wipe_phase ?? (job.state === "verifying" ? "verifying" : null);
+  switch (phase) {
+    case "preparing":
+      return { label: "Preparing wipe", percent: null, details: "Checking device and backup safety" };
+    case "verifying":
+      return {
+        label: "Verifying files before wiping",
+        percent:
+          job.bytes_total > 0
+            ? percent(job.bytes_done, job.bytes_total)
+            : job.files_total > 0
+              ? percent(job.files_done, job.files_total)
+              : null,
+        details: [
+          `${job.files_done}/${plural(job.files_total, "file")} checked`,
+          job.bytes_total > 0 ? `${formatBytes(job.bytes_done)} of ${formatBytes(job.bytes_total)}` : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      };
+    case "deleting":
+      return {
+        label: "Deleting files",
+        percent: job.files_total > 0 ? percent(job.files_done, job.files_total) : null,
+        details: `${job.files_done}/${plural(job.files_total, "file")} deleted`,
+      };
+    case "formatting":
+      return {
+        label: "Formatting device",
+        percent: null,
+        details: "Waiting for the system formatter; percentage is unavailable",
+      };
+    case "finishing":
+      return { label: "Finalizing wipe", percent: null, details: "Updating device and backup records" };
+    default:
+      return { label: "Wiping device", percent: null, details: "Percentage is unavailable for this phase" };
+  }
 }
 
 export interface TransferTotals {

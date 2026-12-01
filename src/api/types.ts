@@ -497,6 +497,7 @@ export interface TransferJob {
   warnings?: string[];
   remote_hash_active?: boolean;
   kind?: "transfer" | "check" | "wipe" | "app_import";
+  wipe_phase?: "preparing" | "verifying" | "deleting" | "formatting" | "finishing";
   pending_conflict?: TransferConflict | null;
   check_results?: DestinationCheckResults | null;
   analysis?: AnalysisJob | null;

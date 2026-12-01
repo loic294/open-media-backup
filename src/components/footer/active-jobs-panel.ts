@@ -1,7 +1,7 @@
 import { html, nothing } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import type { TransferJob } from "../../api/types";
-import { transferTotals } from "../../state/derived";
+import { transferTotals, wipeProgress } from "../../state/derived";
 import { formatSpeed, liveTransferSpeed } from "../../utils/eta";
 import { formatBytes, formatEta, percent, plural } from "../../utils/format";
 import { inDesktopShell } from "../../api";
@@ -14,30 +14,43 @@ export class OmbActiveJobsPanel extends OmbElement {
   standalone = false;
 
   #job(job: TransferJob) {
-    const pct = percent(job.bytes_done, job.bytes_total);
+    const wipe = wipeProgress(job);
+    const pct = wipe ? wipe.percent : percent(job.bytes_done, job.bytes_total);
     const paused = job.state === "paused";
     const waiting = !!job.pending_conflict || job.state === "awaiting_decision";
-    const speed = paused || waiting ? "" : formatSpeed(liveTransferSpeed(job));
-    const eta = paused || waiting ? "" : formatEta(job.eta_secs);
+    const speed = paused || waiting || wipe ? "" : formatSpeed(liveTransferSpeed(job));
+    const eta = paused || waiting || wipe ? "" : formatEta(job.eta_secs);
+    const busy = !paused && !waiting && job.state !== "queued";
     return html`
       <li class="flex items-center gap-3 py-2">
         <div class="flex-1 min-w-0">
           <div class="flex justify-between text-sm gap-3">
             <span class="font-medium truncate">${job.label}</span>
             <span class="text-base-content/60 whitespace-nowrap"
-              >${waiting ? "Waiting for your decision" : paused ? "Paused" : job.state === "queued" ? "Queued" : job.kind === "check" ? "Checking hashes" : job.kind === "app_import" ? "Marking as transferred" : speed || `${pct}%`}</span
+              >${waiting ? "Waiting for your decision" : paused ? "Paused" : job.state === "queued" ? "Queued" : wipe ? `${wipe.label}${pct === null ? "" : ` · ${pct}%`}` : job.kind === "check" ? "Checking hashes" : job.kind === "app_import" ? "Marking as transferred" : speed || `${pct}%`}</span
             >
           </div>
-          <progress
-            class="progress ${paused ? "" : "progress-primary"} h-1.5 w-full"
-            value=${pct}
-            max="100"
-          ></progress>
+          ${
+            pct === null
+              ? html`<div class="h-4 flex items-center">
+                  ${busy ? html`<span class="loading loading-bars loading-xs" role="status" aria-label=${wipe?.label ?? "Working"}></span>` : nothing}
+                </div>`
+              : html`<progress
+                  class="progress ${paused ? "" : "progress-primary"} h-1.5 w-full"
+                  value=${pct}
+                  max="100"
+                  aria-label=${job.label}
+                ></progress>`
+          }
           <div class="text-xs text-base-content/50 truncate">
-            ${job.files_done}/${plural(job.files_total, "file")} · ${formatBytes(job.bytes_done)} of
-            ${formatBytes(job.bytes_total)} ${eta ? html` · ${eta} left` : nothing}
-            ${job.current_file ? html` · ${job.current_file}` : nothing}
-            ${job.remote_hash_active ? html` · NAS-side hash checks` : nothing}
+            ${
+              wipe
+                ? wipe.details
+                : html`${job.files_done}/${plural(job.files_total, "file")} · ${formatBytes(job.bytes_done)}
+                  of ${formatBytes(job.bytes_total)} ${eta ? html` · ${eta} left` : nothing}
+                  ${job.current_file ? html` · ${job.current_file}` : nothing}
+                  ${job.remote_hash_active ? html` · NAS-side hash checks` : nothing}`
+            }
           </div>
           ${(job.warnings ?? []).map((warning) => html`<p class="text-xs text-warning break-words">${warning}</p>`)}
         </div>
@@ -104,12 +117,13 @@ export class OmbActiveJobsPanel extends OmbElement {
           </div>
         </div>
         ${t.failedWipes.map(
-          (job) => html`<div role="alert" class="alert alert-error alert-soft my-2">
-            <div class="min-w-0">
-              <p class="font-medium break-words">${job.label} — Failed</p>
-              ${job.errors.map((error) => html`<p class="text-sm break-words">${error}</p>`)}
-            </div>
-          </div>`,
+          (job) =>
+            html`<div role="alert" class="alert alert-error alert-soft my-2">
+              <div class="min-w-0">
+                <p class="font-medium break-words">${job.label} — Failed</p>
+                ${job.errors.map((error) => html`<p class="text-sm break-words">${error}</p>`)}
+              </div>
+            </div>`,
         )}
         ${
           jobs.length

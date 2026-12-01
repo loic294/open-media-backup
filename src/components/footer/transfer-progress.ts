@@ -1,6 +1,6 @@
 import { html, nothing } from "lit";
 import { customElement } from "lit/decorators.js";
-import { transferTotals } from "../../state/derived";
+import { transferTotals, wipeProgress } from "../../state/derived";
 import { formatSpeed } from "../../utils/eta";
 import { formatBytes, formatEta, percent, plural } from "../../utils/format";
 import { OmbElement } from "../ui/omb-element";
@@ -11,7 +11,9 @@ import "./active-jobs-panel";
 export class OmbTransferProgress extends OmbElement {
   override render() {
     const t = transferTotals(this.store.transfers);
-    const pct = percent(t.bytesDone, t.bytesTotal);
+    const hasWipes = t.active.some((job) => job.kind === "wipe");
+    const wipe = t.active.length === 1 ? wipeProgress(t.active[0]) : null;
+    const pct = wipe ? wipe.percent : hasWipes ? null : percent(t.bytesDone, t.bytesTotal);
     const idle = t.active.length === 0;
     const hasFailures = t.failedWipes.length > 0;
     const checking = t.active.filter((job) => job.kind === "check").length;
@@ -27,20 +29,30 @@ export class OmbTransferProgress extends OmbElement {
         ? `${plural(waiting, "job")} awaiting a decision`
         : t.paused
           ? "Jobs paused"
-          : checking
-            ? `${plural(checking, "destination check")} active`
-            : marking
-              ? `${plural(marking, "import confirmation")} active`
-              : t.running
-                ? `${plural(t.running, "transfer")} running`
-                : "Jobs queued";
+          : wipe
+            ? wipe.label
+            : hasWipes
+              ? t.running
+                ? `${plural(t.running, "job")} running`
+                : "Jobs queued"
+              : checking
+                ? `${plural(checking, "destination check")} active`
+                : marking
+                  ? `${plural(marking, "import confirmation")} active`
+                  : t.running
+                    ? `${plural(t.running, "transfer")} running`
+                    : "Jobs queued";
     const speed = formatSpeed(t.bytesPerSec);
     const eta = formatEta(t.etaSeconds);
-    const details = [
-      speed || null,
-      eta ? `${eta} left` : null,
-      `${formatBytes(t.bytesDone)} of ${formatBytes(t.bytesTotal)}`,
-    ].filter(Boolean);
+    const details = wipe
+      ? [wipe.details]
+      : hasWipes
+        ? []
+        : [
+            speed || null,
+            eta ? `${eta} left` : null,
+            `${formatBytes(t.bytesDone)} of ${formatBytes(t.bytesTotal)}`,
+          ].filter(Boolean);
     return html`
       <div class="dropdown dropdown-top dropdown-hover">
         <div
@@ -55,12 +67,23 @@ export class OmbTransferProgress extends OmbElement {
             <div class="flex justify-between text-sm gap-2">
               <span class="truncate"
                 ><b>${label}</b>${
-                  idle ? nothing : html`<span class="text-base-content/60"> · ${details.join(" · ")}</span>`
+                  idle || !details.length ? nothing : html`<span class="text-base-content/60"> · ${details.join(" · ")}</span>`
                 }</span
               >
-              ${idle ? nothing : html`<span class="text-primary font-semibold">${pct}%</span>`}
+              ${idle || pct === null ? nothing : html`<span class="text-primary font-semibold">${pct}%</span>`}
             </div>
-            <progress class="progress progress-primary h-1.5 w-full" value=${pct} max="100"></progress>
+            ${
+              pct === null
+                ? html`<div class="h-4 flex items-center">
+                    ${!t.paused && !waiting && t.running > 0 ? html`<span class="loading loading-bars loading-xs" role="status" aria-label=${wipe?.label ?? "Jobs running"}></span>` : nothing}
+                  </div>`
+                : html`<progress
+                    class="progress progress-primary h-1.5 w-full"
+                    value=${pct}
+                    max="100"
+                    aria-label="Overall job progress"
+                  ></progress>`
+            }
           </div>
           <button
             class="btn btn-sm btn-square"

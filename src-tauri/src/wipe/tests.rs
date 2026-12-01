@@ -26,6 +26,7 @@ fn handle() -> JobHandle {
             warnings: vec![],
             remote_hash_active: false,
             kind: crate::transfer::JobKind::Transfer,
+            wipe_phase: None,
             pending_conflict: None,
             check_results: None,
         },
@@ -601,6 +602,68 @@ fn skipping_verification_deletes_changed_files_without_reading_contents() {
         .iter()
         .filter(|copy| copy.device_id == "card")
         .all(|copy| copy.removed));
+}
+
+#[test]
+fn wipe_progress_counts_deleted_files_separately_from_verification() {
+    use crate::transfer::{JobKind, WipePhase};
+    use std::sync::Weak;
+
+    for verify in [false, true] {
+        let fx = backed_up();
+        let snapshots = Arc::new(Mutex::new(Vec::new()));
+        let job = Arc::new_cyclic(|weak: &Weak<JobHandle>| {
+            let weak = weak.clone();
+            let snapshots = snapshots.clone();
+            JobHandle::new(
+                TransferJob::new(
+                    "wipe".into(),
+                    "wipe:src".into(),
+                    "Wipe card".into(),
+                    JobKind::Wipe,
+                ),
+                Arc::new(move || {
+                    if let Some(job) = weak.upgrade() {
+                        snapshots.lock().push(job.snapshot());
+                    }
+                }),
+            )
+        });
+        wipe_workspace(
+            &fx.store,
+            &fx.resolver,
+            "src",
+            WipeMethod::DeleteFiles,
+            verify,
+            &job,
+        )
+        .unwrap();
+        let snapshots = snapshots.lock();
+        assert_eq!(snapshots[0].wipe_phase, Some(WipePhase::Preparing));
+        assert_eq!(
+            snapshots
+                .iter()
+                .any(|j| j.wipe_phase == Some(WipePhase::Verifying)),
+            verify,
+        );
+        let deleting: Vec<_> = snapshots
+            .iter()
+            .filter(|j| j.wipe_phase == Some(WipePhase::Deleting))
+            .collect();
+        assert_eq!(
+            deleting.iter().map(|j| j.files_done).collect::<Vec<_>>(),
+            [0, 1, 2],
+        );
+        assert!(deleting
+            .iter()
+            .all(|j| j.files_total == 2 && j.bytes_total == 0));
+        assert_eq!(
+            snapshots.last().unwrap().wipe_phase,
+            Some(WipePhase::Finishing)
+        );
+        assert!(!fx.card_dir.path().join("DCIM/A.JPG").exists());
+        assert!(!fx.card_dir.path().join("DCIM/B.JPG").exists());
+    }
 }
 
 #[test]

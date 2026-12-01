@@ -39,6 +39,16 @@ pub enum JobKind {
     Wipe,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WipePhase {
+    Preparing,
+    Verifying,
+    Deleting,
+    Formatting,
+    Finishing,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictDecision {
@@ -115,6 +125,8 @@ pub struct TransferJob {
     pub warnings: Vec<String>,
     pub remote_hash_active: bool,
     pub kind: JobKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wipe_phase: Option<WipePhase>,
     pub pending_conflict: Option<PendingConflict>,
     pub check_results: Option<CheckResults>,
     pub analysis: Option<AnalysisJob>,
@@ -139,6 +151,7 @@ impl TransferJob {
             warnings: vec![],
             remote_hash_active: false,
             kind,
+            wipe_phase: None,
             pending_conflict: None,
             check_results: None,
             analysis: None,
