@@ -103,6 +103,14 @@ export class OmbActiveJobsPanel extends OmbElement {
             }
           </div>
         </div>
+        ${t.failedWipes.map(
+          (job) => html`<div role="alert" class="alert alert-error alert-soft my-2">
+            <div class="min-w-0">
+              <p class="font-medium break-words">${job.label} — Failed</p>
+              ${job.errors.map((error) => html`<p class="text-sm break-words">${error}</p>`)}
+            </div>
+          </div>`,
+        )}
         ${
           jobs.length
             ? html`<ul class="divide-y divide-base-300 ${this.standalone ? "flex-1 overflow-y-auto" : ""}">

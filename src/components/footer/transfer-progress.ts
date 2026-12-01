@@ -13,13 +13,16 @@ export class OmbTransferProgress extends OmbElement {
     const t = transferTotals(this.store.transfers);
     const pct = percent(t.bytesDone, t.bytesTotal);
     const idle = t.active.length === 0;
+    const hasFailures = t.failedWipes.length > 0;
     const checking = t.active.filter((job) => job.kind === "check").length;
     const marking = t.active.filter((job) => job.kind === "app_import").length;
     const waiting = t.active.filter(
       (job) => job.pending_conflict || job.state === "awaiting_decision",
     ).length;
     const label = idle
-      ? "No transfers running"
+      ? hasFailures
+        ? `${plural(t.failedWipes.length, "wipe")} failed`
+        : "No transfers running"
       : waiting
         ? `${plural(waiting, "job")} awaiting a decision`
         : t.paused
@@ -69,7 +72,7 @@ export class OmbTransferProgress extends OmbElement {
           </button>
         </div>
         ${
-          idle
+          idle && !hasFailures
             ? nothing
             : html`<div
                 tabindex="0"

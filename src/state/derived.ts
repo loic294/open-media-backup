@@ -67,6 +67,7 @@ export function isActive(job: TransferJob): boolean {
 
 export interface TransferTotals {
   active: TransferJob[];
+  failedWipes: TransferJob[];
   running: number;
   paused: boolean;
   bytesDone: number;
@@ -85,6 +86,7 @@ export function transferTotals(jobs: TransferJob[]): TransferTotals {
   );
   return {
     active,
+    failedWipes: jobs.filter((job) => job.kind === "wipe" && job.state === "failed"),
     running: active.filter((j) => j.state === "running" || j.state === "verifying").length,
     paused: active.length > 0 && active.every((j) => j.state === "paused"),
     bytesDone,

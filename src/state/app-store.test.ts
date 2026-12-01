@@ -46,6 +46,35 @@ describe("AppStore with the mock backend", () => {
     expect(getWorkspaceStatus).not.toHaveBeenCalled();
   });
 
+  it("reconciles missed job events in the separate window and stops on disposal", async () => {
+    vi.useFakeTimers();
+    try {
+      const backend = createMockBackend();
+      const job = {
+        id: "wipe", flow_id: "wipe:source", label: "Wipe Crucial X10",
+        kind: "wipe" as const, state: "failed" as const, files_done: 0, files_total: 0,
+        bytes_done: 0, bytes_total: 0, current_file: null, speed_bps: 0,
+        bytes_per_sec: null, eta_secs: null, errors: ["Verification required"],
+      };
+      const list = vi.spyOn(backend, "listTransfers").mockResolvedValue([
+        { ...job, state: "running", errors: [] },
+      ]);
+      store = new AppStore(backend);
+      await store.initActiveJobs();
+      expect(store.transfers[0].state).toBe("running");
+      list.mockResolvedValue([job]);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(store.transfers).toEqual([job]);
+      store.dispose();
+      const calls = list.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(list).toHaveBeenCalledTimes(calls);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
   describe("project-free workspace state", () => {
     let store: AppStore;
     afterEach(() => {

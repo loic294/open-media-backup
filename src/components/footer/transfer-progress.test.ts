@@ -49,6 +49,15 @@ describe("job progress states", () => {
     expect(element.textContent).toContain("Checking hashes");
   });
 
+  it("keeps failed wipes accessible after the worker stops", async () => {
+    store.transfers = [{ ...job, kind: "wipe", state: "failed", errors: ["Verification required"] }];
+    element = new OmbTransferProgress();
+    document.body.append(element);
+    await element.updateComplete;
+    expect(element.textContent).toContain("wipe failed");
+    expect(element.textContent).toContain("Verification required");
+  });
+
   it("shows background import confirmation with pause and cancel controls", async () => {
     store.transfers = [{ ...job, kind: "app_import", state: "running" }];
     element = new OmbTransferProgress();

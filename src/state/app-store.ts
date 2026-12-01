@@ -70,6 +70,8 @@ export class AppStore extends EventTarget {
   #transfersSeq = 0;
   #activeJobsOnly = false;
   #shownHashWarnings = new Set<string>();
+  #transfersTimer: ReturnType<typeof setTimeout> | null = null;
+  #transfersRefreshFailed = false;
 
   constructor(readonly backend: Backend) {
     super();
@@ -131,6 +133,7 @@ export class AppStore extends EventTarget {
       this.#set({ snapshot });
       if (transfersSeq === this.#transfersSeq) this.#receiveTransfers(transfers);
       applyTheme(snapshot.settings.theme);
+      if (!this.#disposed) this.#transfersTimer = setTimeout(this.#pollTransfers, 2000);
     } catch (e) {
       console.error("init failed", e);
       this.#set({ error: String(e) });
@@ -139,6 +142,8 @@ export class AppStore extends EventTarget {
 
   dispose(): void {
     this.#disposed = true;
+    if (this.#transfersTimer !== null) clearTimeout(this.#transfersTimer);
+    this.#transfersTimer = null;
     this.#statusSeq++;
     this.#snapshotSeq++;
     this.#unlisten.forEach((u) => u());
@@ -413,8 +418,23 @@ export class AppStore extends EventTarget {
   async #reloadTransfers(): Promise<void> {
     const seq = this.#transfersSeq;
     const jobs = await this.backend.listTransfers();
-    if (seq === this.#transfersSeq) this.#receiveTransfers(jobs);
+    if (!this.#disposed && seq === this.#transfersSeq) this.#receiveTransfers(jobs);
   }
+
+  #pollTransfers = async (): Promise<void> => {
+    try {
+      await this.#reloadTransfers();
+      this.#transfersRefreshFailed = false;
+    } catch (error) {
+      if (!this.#disposed && !this.#transfersRefreshFailed) {
+        console.error("Could not refresh jobs", error);
+        this.toast("error", `Could not refresh jobs: ${error}`);
+        this.#transfersRefreshFailed = true;
+      }
+    } finally {
+      if (!this.#disposed) this.#transfersTimer = setTimeout(this.#pollTransfers, 2000);
+    }
+  };
 
   async runFlow(flowId: string): Promise<void> {
     const context = this.context;
