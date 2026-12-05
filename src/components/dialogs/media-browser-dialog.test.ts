@@ -360,7 +360,7 @@ describe("source media browser components", () => {
     expect(element.querySelector(".badge")?.textContent).toContain("New shoot");
   });
 
-  it("uses the first project tag color for unselected thumbnail borders", async () => {
+  it("uses thicker project-colored thumbnail borders and filled project pills", async () => {
     vi.spyOn(store.backend, "listWorkspaceFiles").mockImplementation(async (req) =>
       req.category === "to_transfer" ? page([file("tagged.jpg", 0)]) : page([]),
     );
@@ -368,6 +368,31 @@ describe("source media browser components", () => {
     const tile = element.querySelector<HTMLButtonElement>('button[aria-label="Select tagged.jpg"]')!;
 
     expect(tile.getAttribute("style")).toContain("border-color: #123456");
+    expect(tile.classList.contains("border-3")).toBe(true);
+    const badge = element.querySelector<HTMLElement>(".badge")!;
+    expect(badge.style.backgroundColor).toBe("#123456");
+    expect(badge.style.borderColor).toBe("#123456");
+    expect(badge.style.color).toBe("#ffffff");
+    expect(badge.classList.contains("badge-outline")).toBe(false);
+  });
+
+  it.each([
+    ["#abcdef", "#000000"],
+    ["#ffff00", "#000000"],
+    ["#0000ff", "#ffffff"],
+    ["invalid", "var(--color-primary-content)"],
+  ])("keeps project pill text readable for %s", async (color, textColor) => {
+    store.snapshot!.projects[0].color = color;
+    vi.spyOn(store.backend, "listWorkspaceFiles").mockImplementation(async (req) =>
+      req.category === "to_transfer" ? page([file("tagged.jpg", 0), file("untagged.jpg")]) : page([]),
+    );
+    const element = await browser();
+    const badge = element.querySelector<HTMLElement>(".badge")!;
+    expect(badge.style.color).toBe(textColor);
+    expect(badge.style.backgroundColor).toBe(color === "invalid" ? "var(--color-primary)" : color);
+    const untagged = element.querySelector<HTMLButtonElement>('button[aria-label="Select untagged.jpg"]')!;
+    expect(untagged.classList.contains("border-3")).toBe(false);
+    expect(untagged.getAttribute("style")).toBeNull();
   });
 
   it("keeps selected thumbnails distinguishable with a primary offset ring", async () => {

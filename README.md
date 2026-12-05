@@ -72,6 +72,10 @@ project's existing ranges or settings. Review the range in the project dialog
 and save to apply it; cancel leaves the project unchanged. Files without a usable
 capture date are skipped. Source project scope still controls routing.
 
+Project-tagged thumbnails have a thicker border in the first matching project's
+color, with filled project-color pills underneath and contrasting labels.
+Selected thumbnails retain the primary-colored selection ring.
+
 New projects get a random default from the project color palette, excluding the
 colors of the last three projects in the same space (including archived projects).
 Recency uses the tail of the snapshot's project order, where newly created projects

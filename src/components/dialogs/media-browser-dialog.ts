@@ -39,6 +39,20 @@ function projectColor(project: Project): string {
   return VALID_PROJECT_COLOR.test(project.color ?? "") ? project.color! : "var(--color-primary)";
 }
 
+function projectBadgeStyle(project: Project): string {
+  const color = projectColor(project);
+  let textColor = "var(--color-primary-content)";
+  if (VALID_PROJECT_COLOR.test(color)) {
+    const channels = [1, 3, 5].map((offset) => {
+      const channel = parseInt(color.slice(offset, offset + 2), 16) / 255;
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    const luminance = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+    textColor = luminance > 0.179 ? "#000000" : "#ffffff";
+  }
+  return `background-color: ${color}; border-color: ${color}; color: ${textColor}`;
+}
+
 function projectsForMedia(snapshot: Snapshot, source: Source, item: BrowserMedia): Project[] {
   const matchedIds = new Set(
     matchingProjects(snapshot, source, item.file.capture_time).map((project) => project.id),
@@ -438,7 +452,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
                 return html` <div class="flex flex-col gap-1 min-w-0">
                   <button
                     type="button"
-                    class="rounded-box p-2 text-left border border-base-300 focus-visible:outline-2 focus-visible:outline-primary ${selected ? "ring-4 ring-primary ring-offset-2 ring-offset-base-100 bg-primary/10 border-primary" : "hover:bg-base-200"}"
+                    class="rounded-box p-2 text-left ${projects.length ? "border-3" : "border"} border-base-300 focus-visible:outline-2 focus-visible:outline-primary ${selected ? "ring-4 ring-primary ring-offset-2 ring-offset-base-100 bg-primary/10 border-primary" : "hover:bg-base-200"}"
                     style=${firstProjectColor ? `border-color: ${firstProjectColor}` : nothing}
                     aria-label=${`Select ${item.file.rel_path}`}
                     aria-pressed=${selected}
@@ -469,11 +483,11 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
                   <div class="flex flex-wrap gap-1">
                     ${projects.map(
                       (project) =>
-                        html`<span class="badge badge-sm badge-outline max-w-full" title=${project.name}>
-                          <span
-                            class="size-2 rounded-full shrink-0"
-                            style=${`background-color: ${projectColor(project)}`}
-                          ></span>
+                        html`<span
+                          class="badge badge-sm max-w-full"
+                          title=${project.name}
+                          style=${projectBadgeStyle(project)}
+                        >
                           <span class="truncate">${project.name}</span>
                         </span>`,
                     )}
