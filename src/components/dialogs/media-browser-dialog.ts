@@ -4,9 +4,10 @@ import { customElement, state } from "lit/decorators.js";
 import type { FileCategory } from "../../api/types";
 import type { Project, Snapshot, Source, WorkspaceContext } from "../../api/types";
 import type { DialogRequest } from "../../state/dialogs";
+import type { AppStore } from "../../state/app-store";
 import { selectMedia, type MediaSelection } from "../../state/media-selection";
 import { matchingProjects, projectsForSpace } from "../../state/projects";
-import { deviceById } from "../../state/selectors";
+import { deviceById, spaceProjects } from "../../state/selectors";
 import { sourceTaskName } from "../../utils/names";
 import { debounce } from "../../utils/debounce";
 import { openInAppLabel } from "../../utils/preview-apps";
@@ -33,6 +34,81 @@ interface Cursor {
   category: FileCategory;
   offset: number;
   done: boolean;
+}
+
+interface BrowserCache {
+  sourceId: string;
+  signature: string;
+  filter: string;
+  items: BrowserMedia[];
+  cursors: Cursor[];
+  next: number;
+}
+
+const browserCaches = new WeakMap<AppStore, Map<string, BrowserCache>>();
+
+function browserSignature(store: AppStore, sourceId: string): string {
+  const snapshot = store.snapshot;
+  const source = snapshot?.sources.find((item) => item.id === sourceId);
+  const flows = snapshot?.flows.filter((flow) => flow.source_id === sourceId) ?? [];
+  const destinations =
+    snapshot?.destinations.filter((destination) =>
+      flows.some((flow) => flow.destination_id === destination.id),
+    ) ?? [];
+  const deviceIds = new Set([source?.device_id, ...destinations.map((destination) => destination.device_id)]);
+  const sourceStatus = store.status?.sources.find((item) => item.source_id === sourceId);
+  return JSON.stringify({
+    context: store.context,
+    space: store.space,
+    source,
+    flows,
+    destinations,
+    devices: snapshot?.devices.filter((device) => deviceIds.has(device.id)),
+    mappings: snapshot?.mappings.filter(
+      (mapping) => deviceIds.has(mapping.device_id) && mapping.computer_id === snapshot.computer.id,
+    ),
+    mounts: store.volumes
+      .filter((volume) => deviceIds.has(volume.device_id ?? undefined))
+      .map((volume) => [volume.device_id, volume.mount_path, volume.volume_uuid, volume.hw_serial]),
+    sourceStatus: sourceStatus && [
+      sourceStatus.available,
+      sourceStatus.root_path,
+      sourceStatus.file_count,
+      sourceStatus.total_bytes,
+    ],
+    flowStatus: store.status?.flows.filter((status) => flows.some((flow) => flow.id === status.flow_id)),
+    projects:
+      snapshot && source
+        ? projectsForSpace(snapshot, source.space_id).map((project) => [
+            project.id,
+            project.archived,
+            project.global,
+            project.start_time ?? null,
+            project.end_time ?? null,
+            project.granularity ?? "minute",
+            project.range_is_exact ?? false,
+            project.capture_ranges ?? null,
+            project.name,
+            project.values,
+          ])
+        : [],
+  });
+}
+
+function cachesForStore(store: AppStore): Map<string, BrowserCache> {
+  let caches = browserCaches.get(store);
+  if (!caches) {
+    caches = new Map();
+    browserCaches.set(store, caches);
+    const entries = caches;
+    // Invalidate even while the dialog is closed, including an unmount followed by a remount.
+    store.addEventListener("change", () => {
+      for (const [key, cached] of entries) {
+        if (cached.signature !== browserSignature(store, cached.sourceId)) entries.delete(key);
+      }
+    });
+  }
+  return caches;
 }
 
 function projectColor(project: Project): string {
@@ -91,11 +167,13 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
   #observer?: IntersectionObserver;
   #sentinel: Element | null = null;
   #sentinelVisible = false;
+  #cache?: BrowserCache;
 
   override connectedCallback(): void {
     super.connectedCallback();
     this.#context = this.store.context;
     this.#projectsSignature = this.#signature();
+    cachesForStore(this.store);
     this.store.addEventListener("change", this.#onStoreChange);
     this.#reset();
   }
@@ -110,28 +188,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
   }
 
   #signature(): string {
-    const snapshot = this.store.snapshot;
-    const source = snapshot?.sources.find((item) => item.id === this.request.sourceId);
-    return JSON.stringify({
-      context: this.store.context,
-      space: this.store.space,
-      source,
-      flows: snapshot?.flows.filter((flow) => flow.source_id === source?.id),
-      destinations: snapshot?.destinations.filter((destination) => destination.space_id === source?.space_id),
-      projects:
-        snapshot && source
-          ? projectsForSpace(snapshot, source.space_id).map((project) => [
-              project.id,
-              project.start_time ?? null,
-              project.end_time ?? null,
-              project.granularity ?? "minute",
-              project.range_is_exact ?? false,
-              project.capture_ranges ?? null,
-              project.name,
-              project.values,
-            ])
-          : [],
-    });
+    return browserSignature(this.store, this.request.sourceId);
   }
 
   #onStoreChange = () => {
@@ -151,7 +208,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
     }
   };
 
-  #reset() {
+  #reset(refresh = false) {
     this.#seq++;
     this.loading = false;
     this.error = null;
@@ -167,11 +224,42 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
     );
     const source = this.store.snapshot?.sources.find((s) => s.id === this.request.sourceId);
     this.hasMore = this.#cursors.length > 0 && !!this.#context && source?.space_id === this.#context.spaceId;
-    void this.#load();
+    const caches = cachesForStore(this.store);
+    const key = JSON.stringify([this.request.sourceId, this.filter]);
+    // Retain the unfiltered listing and only the most recent search per source.
+    for (const [otherKey, cached] of caches) {
+      if (
+        cached.sourceId === this.request.sourceId &&
+        (refresh || (cached.filter && cached.filter !== this.filter))
+      ) {
+        caches.delete(otherKey);
+      }
+    }
+    const signature = this.#signature();
+    const cached = caches.get(key);
+    const reusable = cached?.signature === signature;
+    if (reusable) {
+      this.items = cached.items;
+      this.#cursors = cached.cursors.map((cursor) => ({ ...cursor }));
+      this.#next = cached.next;
+      this.hasMore = this.hasMore && this.#cursors.some((cursor) => !cursor.done);
+    }
+    this.#cache = {
+      sourceId: this.request.sourceId,
+      signature,
+      filter: this.filter,
+      items: this.items,
+      cursors: this.#cursors,
+      next: this.#next,
+    };
+    caches.set(key, this.#cache);
+    if (!reusable || !this.items.length) void this.#load();
   }
 
-  override updated(changed: Map<PropertyKey, unknown>): void {
+  override async updated(changed: Map<PropertyKey, unknown>): Promise<void> {
     super.updated?.(changed);
+    await this.modal?.updateComplete;
+    if (!this.isConnected) return;
     const sentinel = this.querySelector("[data-scroll-sentinel]");
     if (sentinel !== this.#sentinel) {
       this.#observer?.disconnect();
@@ -210,6 +298,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
       this.#next = (this.#next + 1) % this.#cursors.length;
       if (!cursor.done) batch.push(cursor);
     }
+    if (this.#cache) this.#cache.next = this.#next;
     await Promise.all(
       batch.map(async (cursor) => {
         try {
@@ -225,6 +314,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
           cursor.offset += page.items.length;
           cursor.done = cursor.offset >= page.total || page.items.length === 0;
           this.items = mergeMedia(this.items, page.items);
+          if (this.#cache) this.#cache.items = this.items;
         } catch (error) {
           if (seq !== this.#seq) return;
           this.error = `Could not load media: ${error}`;
@@ -377,6 +467,13 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
           }}
         >
           Clear selection
+        </button>
+        <button
+          class="btn btn-sm"
+          ?disabled=${this.loading || this.creatingProject}
+          @click=${() => this.#reset(true)}
+        >
+          Refresh media
         </button>
       </div>
       <p class="text-xs text-base-content/60">
@@ -545,7 +642,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
       ${this.selectionError ? html`<p class="text-sm text-warning" role=${this.selectionError.startsWith("Could not") ? "alert" : "status"}>${this.selectionError}</p>` : nothing}
       ${this.selection.selected.size && !range && !this.selectionError && !this.creatingProject ? html`<p class="text-sm text-base-content/60" role="status">Project dates span the earliest and latest capture dates in the selection. Files without a capture date are skipped.</p>` : nothing}
     </div>`;
-    const projects = projectsForSpace(snapshot, source.space_id).filter((project) => !project.archived);
+    const projects = spaceProjects(snapshot, source.space_id).filter((project) => !project.archived);
     const actions = html` <button class="btn btn-ghost" @click=${() => this.dismiss()}>Close</button>
       <select
         class="select select-sm max-w-xs"

@@ -192,6 +192,8 @@ describe("source media browser components", () => {
     store.snapshot.sources = [source];
     store.snapshot.flows = [flow];
     store.snapshot.settings.active_space_id = space.id;
+    store.status = null;
+    store.volumes = [];
     store.dialogs = [];
     vi.spyOn(store.backend, "thumbnail").mockResolvedValue(null);
     vi.spyOn(store.backend, "getMediaMetadata").mockResolvedValue(metadata);
@@ -248,6 +250,169 @@ describe("source media browser components", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(list).toHaveBeenCalledTimes(5);
     expect(element.querySelector("[data-scroll-sentinel]")).toBeNull();
+  });
+
+  it("lists active project targets in ascending name order without reordering the snapshot", async () => {
+    const space = store.snapshot!.spaces[0];
+    store.snapshot!.projects = ["Zulu", "Alpha", "Bravo"].map((name) => newProject(space, name));
+    vi.spyOn(store.backend, "listWorkspaceFiles").mockResolvedValue(page([file("photo", 0)]));
+    const element = await browser();
+    const select = element.querySelector<HTMLSelectElement>(
+      '[aria-label="Project for selected capture range"]',
+    )!;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      "New project",
+      "Alpha",
+      "Bravo",
+      "Zulu",
+    ]);
+    expect(store.snapshot!.projects.map((project) => project.name)).toEqual(["Zulu", "Alpha", "Bravo"]);
+  });
+
+  it("keeps loaded files and raw pagination offsets when reopening Browse media", async () => {
+    const list = vi
+      .spyOn(store.backend, "listWorkspaceFiles")
+      .mockImplementation(async (req) =>
+        req.category === "to_transfer"
+          ? page(req.offset === 0 ? [file("a", 0), file("a", 0)] : [file("b", 100)], 3)
+          : page([]),
+      );
+    stubIntersectionObserver();
+    const first = await browser();
+    await until(() => !first.querySelector(".loading"));
+    first.querySelector<HTMLButtonElement>('button[aria-label="Select a"]')!.click();
+    first.remove();
+    const reopened = await browser();
+    await until(() => !reopened.querySelector(".loading"));
+    expect(list).toHaveBeenCalledTimes(4);
+    expect(reopened.querySelectorAll('[aria-pressed="true"]')).toHaveLength(0);
+    await until(() =>
+      observers.some((entry) => entry.targets.includes(reopened.querySelector("[data-scroll-sentinel]")!)),
+    );
+    scrollToEnd(reopened);
+    await until(() => !!reopened.querySelector('button[aria-label="Select b"]'));
+    expect(list).toHaveBeenCalledTimes(5);
+    expect(list.mock.calls.at(-1)![0].offset).toBe(2);
+    reopened.remove();
+    const complete = await browser();
+    expect(complete.querySelectorAll('button[aria-label^="Select"]')).toHaveLength(2);
+    expect(complete.querySelector("[data-scroll-sentinel]")).toBeNull();
+    expect(list).toHaveBeenCalledTimes(5);
+  });
+
+  it.each(["source", "project", "mapping", "mount"])(
+    "invalidates cached files after a %s change while the browser is closed",
+    async (change) => {
+      const list = vi
+        .spyOn(store.backend, "listWorkspaceFiles")
+        .mockImplementation(async (req) =>
+          req.category === "to_transfer" ? page([file("old.jpg", 0)]) : page([]),
+        );
+      const first = await browser();
+      await until(() => !first.querySelector(".loading"));
+      first.remove();
+      if (change === "source") store.snapshot!.sources[0].path_template = "DCIM";
+      if (change === "project") store.snapshot!.projects[0].archived = true;
+      if (change === "mapping") {
+        store.snapshot!.mappings.push({
+          id: "changed-mapping",
+          device_id: "device",
+          computer_id: store.snapshot!.computer.id,
+          root_path: "/new-card",
+        });
+      }
+      if (change === "mount") {
+        store.volumes = [
+          {
+            mount_path: "/card",
+            name: "Card",
+            volume_uuid: "volume",
+            hw_serial: null,
+            total_bytes: null,
+            free_bytes: null,
+            removable: true,
+            device_id: "device",
+            matched_by: null,
+          },
+        ];
+        store.dispatchEvent(new Event("change"));
+        store.volumes = [];
+      }
+      store.dispatchEvent(new Event("change"));
+      list.mockImplementation(async (req) =>
+        req.category === "to_transfer" ? page([file("new.jpg", 100)]) : page([]),
+      );
+      const reopened = await browser();
+      expect(list).toHaveBeenCalledTimes(8);
+      expect(reopened.querySelector('button[aria-label="Select old.jpg"]')).toBeNull();
+      expect(reopened.querySelector('button[aria-label="Select new.jpg"]')).not.toBeNull();
+    },
+  );
+
+  it("keeps the unfiltered cache when searching and refreshes it explicitly on demand", async () => {
+    const list = vi
+      .spyOn(store.backend, "listWorkspaceFiles")
+      .mockImplementation(async (req) =>
+        req.category === "to_transfer"
+          ? page([file(req.filter ? "filtered.jpg" : "original.jpg", 0)])
+          : page([]),
+      );
+    const first = await browser();
+    await until(() => !first.querySelector(".loading"));
+    const input = first.querySelector<HTMLInputElement>('input[type="search"]')!;
+    input.value = "filtered";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await until(() => !!first.querySelector('button[aria-label="Select filtered.jpg"]'));
+    first.remove();
+    const reopened = await browser();
+    expect(reopened.querySelector('button[aria-label="Select original.jpg"]')).not.toBeNull();
+    expect(list).toHaveBeenCalledTimes(8);
+    list.mockImplementation(async (req) =>
+      req.category === "to_transfer" ? page([file("refreshed.jpg", 100)]) : page([]),
+    );
+    [...reopened.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.trim() === "Refresh media")!
+      .click();
+    await until(() => !!reopened.querySelector('button[aria-label="Select refreshed.jpg"]'));
+    expect(reopened.querySelector('button[aria-label="Select original.jpg"]')).toBeNull();
+    expect(list).toHaveBeenCalledTimes(12);
+  });
+
+  it("invalidates cached files when the source file count changes", async () => {
+    store.status = {
+      context: store.context!,
+      flows: [],
+      destinations: [],
+      sources: [
+        {
+          source_id: "source",
+          available: true,
+          root_path: "/card",
+          file_count: 1,
+          total_bytes: 100,
+          safe_copies: 0,
+          required_copies: null,
+          wipe_eligible: false,
+          blocking_reason: null,
+        },
+      ],
+    };
+    const list = vi
+      .spyOn(store.backend, "listWorkspaceFiles")
+      .mockImplementation(async (req) =>
+        req.category === "to_transfer" ? page([file("first.jpg", 0)]) : page([]),
+      );
+    const first = await browser();
+    await until(() => !first.querySelector(".loading"));
+    first.remove();
+    store.status.sources[0].file_count = 2;
+    store.dispatchEvent(new Event("change"));
+    list.mockImplementation(async (req) =>
+      req.category === "to_transfer" ? page([file("first.jpg", 0), file("second.jpg", 100)]) : page([]),
+    );
+    const reopened = await browser();
+    expect(reopened.querySelectorAll('button[aria-label^="Select"]')).toHaveLength(2);
+    expect(list).toHaveBeenCalledTimes(8);
   });
 
   it("does not eagerly walk every connected flow and surfaces page failures for retry", async () => {

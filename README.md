@@ -66,7 +66,12 @@ within one project still produce only one route for that project. The space's
 overlap policy applies across every range of different active projects.
 
 In **Browse media**, select clips or photos, then choose **New project** or an
-existing non-archived project in the current space. **Add range to project**
+existing non-archived project in the current space, listed A–Z. Loaded file
+listings and pagination stay in memory when the browser closes, so reopening
+does not re-parse already loaded pages. Source, mount, routing, and file-count
+changes invalidate the cached listing; **Refresh media** forces a fresh listing
+if the card's contents changed without a detected update. The cache lasts until
+the app closes. **Add range to project**
 appends the selection's earliest-to-latest capture range without replacing the
 project's existing ranges or settings. Review the range in the project dialog
 and save to apply it; cancel leaves the project unchanged. Files without a usable
