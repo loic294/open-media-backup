@@ -300,7 +300,7 @@ describe("source media browser components", () => {
     expect(list).toHaveBeenCalledTimes(5);
   });
 
-  it.each(["source", "project", "mapping", "mount"])(
+  it.each(["source", "mapping", "mount"])(
     "invalidates cached files after a %s change while the browser is closed",
     async (change) => {
       const list = vi
@@ -312,7 +312,6 @@ describe("source media browser components", () => {
       await until(() => !first.querySelector(".loading"));
       first.remove();
       if (change === "source") store.snapshot!.sources[0].path_template = "DCIM";
-      if (change === "project") store.snapshot!.projects[0].archived = true;
       if (change === "mapping") {
         store.snapshot!.mappings.push({
           id: "changed-mapping",
@@ -600,9 +599,11 @@ describe("source media browser components", () => {
   });
 
   it("enables project creation for selected files and reads their embedded capture times on demand", async () => {
-    vi.spyOn(store.backend, "listWorkspaceFiles").mockImplementation(async (req) =>
-      req.category === "to_transfer" ? page([file("a"), file("b")]) : page([]),
-    );
+    const list = vi
+      .spyOn(store.backend, "listWorkspaceFiles")
+      .mockImplementation(async (req) =>
+        req.category === "to_transfer" ? page([file("a"), file("b")]) : page([]),
+      );
     vi.mocked(store.backend.getMediaMetadata).mockImplementation(async (path) => ({
       ...metadata,
       capture_time: {
@@ -632,6 +633,23 @@ describe("source media browser components", () => {
       start_time: Date.UTC(2026, 9, 1, 10),
       end_time: Date.UTC(2026, 9, 2, 11),
     });
+    const request = store.dialogs.at(-1)!;
+    if (request.type !== "project") throw new Error("Expected a project draft");
+    store.snapshot!.projects.push({
+      ...newProject(store.snapshot!.spaces[0], "From selection"),
+      start_time: request.start_time,
+      end_time: request.end_time,
+      range_is_exact: true,
+      color: "#abcdef",
+    });
+    store.dispatchEvent(new Event("change"));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await element.updateComplete;
+    expect(list).toHaveBeenCalledTimes(4);
+    for (const path of ["a", "b"]) {
+      const tile = element.querySelector(`button[aria-label="Select ${path}"]`)!;
+      expect(tile.parentElement?.textContent).toContain("From selection");
+    }
   });
 
   it("offers only active projects in this space and opens a draft append from selected clips", async () => {
@@ -666,27 +684,110 @@ describe("source media browser components", () => {
     expect(store.snapshot!.projects[0]).toEqual(project);
   });
 
-  it("refreshes project tags when a secondary range changes", async () => {
+  it("updates project colors and ranges without reloading or losing browser state", async () => {
     const capture = Date.UTC(2026, 10, 29);
+    const project = store.snapshot!.projects[0];
     const list = vi
       .spyOn(store.backend, "listWorkspaceFiles")
       .mockImplementation(async (req) =>
-        req.category === "to_transfer" ? page([file("added.jpg", capture)]) : page([]),
+        req.category === "to_transfer"
+          ? page([file("DCIM/added.jpg", capture), file("DCIM/previous.jpg", 0, project.id)])
+          : page([]),
       );
-    const element = await browser();
-    expect(element.querySelector(".badge")).toBeNull();
+    const element = new OmbMediaBrowserDialog();
+    element.request = { type: "media-browser", sourceId: "source" };
+    document.body.append(element);
+    await until(() => !!element.querySelector('button[aria-label="Open folder DCIM"]'));
+    element.querySelector<HTMLButtonElement>('button[aria-label="Open folder DCIM"]')!.click();
+    await element.updateComplete;
+    await until(() => !!element.querySelector('button[aria-label="Select DCIM/added.jpg"]'));
+    const selected = element.querySelector<HTMLButtonElement>('button[aria-label="Select DCIM/added.jpg"]')!;
+    selected.click();
+    await element.updateComplete;
+    const gallery = element.querySelector<HTMLElement>('section[aria-label="Source media gallery"]')!;
+    gallery.scrollTop = 125;
+    const inspector = element.querySelector("omb-media-inspector");
+    const target = element.querySelector<HTMLSelectElement>(
+      '[aria-label="Project for selected capture range"]',
+    )!;
+    target.value = project.id;
+    target.dispatchEvent(new Event("change", { bubbles: true }));
     store.snapshot = {
       ...store.snapshot!,
       projects: [
         {
-          ...store.snapshot!.projects[0],
+          ...project,
+          color: "#abcdef",
           capture_ranges: [{ start_time: capture, end_time: capture, range_is_exact: true }],
         },
       ],
     };
     store.dispatchEvent(new Event("change"));
-    await until(() => list.mock.calls.length > 4);
-    await until(() => element.querySelector(".badge")?.textContent?.includes("Trip") ?? false);
+    // A project save also updates route totals, but the physical card listing has not changed.
+    store.status = {
+      context: store.context!,
+      sources: [],
+      destinations: [],
+      flows: [
+        {
+          flow_id: "flow",
+          state: "pending",
+          transferred: 0,
+          to_transfer: 1,
+          ignored: 1,
+          failed: 0,
+          bytes_to_transfer: 100,
+          error: null,
+        },
+      ],
+    };
+    store.dispatchEvent(new Event("change"));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await element.updateComplete;
+    expect(list).toHaveBeenCalledTimes(4);
+    expect(element.querySelector('button[aria-label="Select DCIM/added.jpg"]')).toBe(selected);
+    expect(selected.getAttribute("aria-pressed")).toBe("true");
+    expect(selected.parentElement?.querySelector<HTMLElement>(".badge")?.style.backgroundColor).toBe(
+      "#abcdef",
+    );
+    expect(
+      element.querySelector('button[aria-label="Select DCIM/previous.jpg"]')?.getAttribute("style"),
+    ).toBeNull();
+    expect(gallery.scrollTop).toBe(125);
+    expect(element.querySelector("omb-media-inspector")).toBe(inspector);
+    expect(target.value).toBe(project.id);
+    element.remove();
+    const reopened = new OmbMediaBrowserDialog();
+    reopened.request = { type: "media-browser", sourceId: "source" };
+    document.body.append(reopened);
+    await until(() => !!reopened.querySelector('button[aria-label="Open folder DCIM"]'));
+    expect(list).toHaveBeenCalledTimes(4);
+  });
+
+  it("rewinds changed route pagination only on the next load, retaining loaded assets", async () => {
+    stubIntersectionObserver();
+    let rerouted = false;
+    const list = vi.spyOn(store.backend, "listWorkspaceFiles").mockImplementation(async (req) => {
+      if (req.category === "to_transfer") {
+        return rerouted ? page([file("later.jpg", 100)], 1) : page([file("first.jpg", 0)], 2);
+      }
+      return rerouted && req.category === "ignored" ? page([file("first.jpg", 0)]) : page([]);
+    });
+    const element = await browser();
+    await until(() => !element.querySelector(".loading"));
+    const first = element.querySelector<HTMLButtonElement>('button[aria-label="Select first.jpg"]')!;
+    first.click();
+    store.snapshot!.projects[0] = { ...store.snapshot!.projects[0], start_time: 100, end_time: 200 };
+    rerouted = true;
+    store.dispatchEvent(new Event("change"));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(list).toHaveBeenCalledTimes(4);
+    expect(element.querySelector('button[aria-label="Select first.jpg"]')).toBe(first);
+    scrollToEnd(element);
+    await until(() => !!element.querySelector('button[aria-label="Select later.jpg"]'));
+    expect(list.mock.calls.slice(4).every(([req]) => req.offset === 0)).toBe(true);
+    expect(element.querySelectorAll('button[aria-label^="Select"]')).toHaveLength(2);
+    expect(first.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("keeps the action usable for missing metadata but explains when capture time or timezone is unavailable", async () => {

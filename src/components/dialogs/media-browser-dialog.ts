@@ -39,6 +39,7 @@ interface Cursor {
 interface BrowserCache {
   sourceId: string;
   signature: string;
+  paginationSignature: string;
   filter: string;
   items: BrowserMedia[];
   cursors: Cursor[];
@@ -76,6 +77,14 @@ function browserSignature(store: AppStore, sourceId: string): string {
       sourceStatus.file_count,
       sourceStatus.total_bytes,
     ],
+  });
+}
+
+function paginationSignature(store: AppStore, sourceId: string): string {
+  const snapshot = store.snapshot;
+  const source = snapshot?.sources.find((item) => item.id === sourceId);
+  const flows = snapshot?.flows.filter((flow) => flow.source_id === sourceId) ?? [];
+  return JSON.stringify({
     flowStatus: store.status?.flows.filter((status) => flows.some((flow) => flow.id === status.flow_id)),
     projects:
       snapshot && source
@@ -130,11 +139,18 @@ function projectBadgeStyle(project: Project): string {
 }
 
 function projectsForMedia(snapshot: Snapshot, source: Source, item: BrowserMedia): Project[] {
-  const matchedIds = new Set(
-    matchingProjects(snapshot, source, item.file.capture_time).map((project) => project.id),
-  );
+  const matched = matchingProjects(snapshot, source, captureTime(item.file));
+  // Dated assets use current ranges, not route IDs cached before the project was edited.
+  if (captureTime(item.file) !== null && item.file.media !== "other") return matched;
+  // Sidecars can inherit multiple capture times; offline files may have only recorded route IDs.
+  const matchedIds = new Set(matched.map((project) => project.id));
+  const scope = source.project_scope ?? { mode: "all" };
   return projectsForSpace(snapshot, source.space_id).filter(
-    (project) => matchedIds.has(project.id) || item.projectIds.includes(project.id),
+    (project) =>
+      !project.archived &&
+      scope.mode !== "none" &&
+      (scope.mode === "all" || scope.project_ids.includes(project.id)) &&
+      (matchedIds.has(project.id) || item.projectIds.includes(project.id)),
   );
 }
 
@@ -163,7 +179,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
   #next = 0;
   #seq = 0;
   #context: WorkspaceContext | null = null;
-  #projectsSignature = "";
+  #sourceSignature = "";
   #observer?: IntersectionObserver;
   #sentinel: Element | null = null;
   #sentinelVisible = false;
@@ -172,7 +188,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
   override connectedCallback(): void {
     super.connectedCallback();
     this.#context = this.store.context;
-    this.#projectsSignature = this.#signature();
+    this.#sourceSignature = this.#signature();
     cachesForStore(this.store);
     this.store.addEventListener("change", this.#onStoreChange);
     this.#reset();
@@ -197,12 +213,12 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
     if (JSON.stringify(context) !== JSON.stringify(this.#context)) {
       this.#context = context;
       this.#seq++;
-      this.#projectsSignature = signature;
+      this.#sourceSignature = signature;
       this.#reload();
       return;
     }
-    if (signature !== this.#projectsSignature) {
-      this.#projectsSignature = signature;
+    if (signature !== this.#sourceSignature) {
+      this.#sourceSignature = signature;
       this.#seq++;
       this.#reload();
     }
@@ -247,6 +263,9 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
     this.#cache = {
       sourceId: this.request.sourceId,
       signature,
+      paginationSignature: reusable
+        ? cached.paginationSignature
+        : paginationSignature(this.store, this.request.sourceId),
       filter: this.filter,
       items: this.items,
       cursors: this.#cursors,
@@ -289,6 +308,17 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
   async #load() {
     const context = this.#context;
     if (this.loading || !this.hasMore || !context) return;
+    const signature = paginationSignature(this.store, this.request.sourceId);
+    if (this.#cache && this.#cache.paginationSignature !== signature) {
+      // Routing can move rows between categories. Rewind only when more files are requested,
+      // retaining the gallery and deduplicating already loaded assets as pages arrive.
+      for (const cursor of this.#cursors) {
+        cursor.offset = 0;
+        cursor.done = false;
+      }
+      this.#next = 0;
+      this.#cache.paginationSignature = signature;
+    }
     const seq = ++this.#seq;
     this.loading = true;
     this.error = null;
@@ -385,6 +415,14 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
       const snapshot = this.store.snapshot;
       const workspace = this.store.context;
       if (!snapshot || !workspace) return;
+      const selectedTimes = new Map(selected.map((item, index) => [item.file.rel_path, times[index]]));
+      this.items = this.items.map((item) => {
+        const time = selectedTimes.get(item.file.rel_path);
+        return time != null && captureTime(item.file) === null
+          ? { ...item, file: { ...item.file, capture_time: time } }
+          : item;
+      });
+      if (this.#cache) this.#cache.items = this.items;
       if (!range) {
         this.selectionError = "None of the selected files have a capture date with a known timezone.";
         return;

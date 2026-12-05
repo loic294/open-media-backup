@@ -68,7 +68,9 @@ overlap policy applies across every range of different active projects.
 In **Browse media**, select clips or photos, then choose **New project** or an
 existing non-archived project in the current space, listed A–Z. Loaded file
 listings and pagination stay in memory when the browser closes, so reopening
-does not re-parse already loaded pages. Source, mount, routing, and file-count
+does not re-parse already loaded pages. Saving a project updates asset colors
+and tags in place, preserving the current folder, scroll position, selection,
+and inspector. Source, mount, destination, and file-count
 changes invalidate the cached listing; **Refresh media** forces a fresh listing
 if the card's contents changed without a detected update. The cache lasts until
 the app closes. **Add range to project**
