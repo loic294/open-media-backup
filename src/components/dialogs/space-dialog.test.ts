@@ -43,6 +43,31 @@ describe("space skipped-duplicate setting", () => {
     );
   });
 
+  it("defaults to local projects and saves global mode only when the space settings are saved", async () => {
+    store.snapshot = demoSnapshot();
+    delete store.snapshot.spaces[0].use_global_projects;
+    store.backend.saveEntity = vi.fn(async () => undefined);
+    dialog = new OmbSpaceDialog();
+    dialog.request = { type: "space-settings", spaceId: "travel" };
+    document.body.append(dialog);
+    await dialog.updateComplete;
+    await dialog.querySelector("omb-modal")!.updateComplete;
+    const toggle = dialog.querySelector<HTMLInputElement>('[aria-label="Use global projects"]')!;
+    expect(toggle.checked).toBe(false);
+    toggle.click();
+    await dialog.updateComplete;
+    expect(store.backend.saveEntity).not.toHaveBeenCalled();
+    expect(store.snapshot.spaces[0].use_global_projects).toBeUndefined();
+    [...dialog.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.trim() === "Save")!
+      .click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(store.backend.saveEntity).toHaveBeenCalledWith(
+      "space",
+      expect.objectContaining({ id: "travel", use_global_projects: true }),
+    );
+  });
+
   it("keeps the temporary-copies field constrained to the modal width", async () => {
     store.snapshot = demoSnapshot();
     dialog = new OmbSpaceDialog();

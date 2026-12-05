@@ -18,7 +18,7 @@ import { mockFiles } from "./files";
 import { mockStatus, mockWorkspaceStatus, type Counts } from "./status";
 import { demoSync } from "./sync";
 import { MockAnalysis } from "./analysis";
-import { validateProjectConfiguration } from "../../state/projects";
+import { applySpaceProjectMode, validateProjectConfiguration } from "../../state/projects";
 import { flowLabel } from "../../state/selectors";
 import { sanitizeBackupName, sourceBackupName } from "../../utils/names";
 import { expandTemplate, previewVars, templateVars } from "../../utils/template";
@@ -396,10 +396,22 @@ export function createMockBackend(
           throw new Error("Required copies must be a positive 32-bit integer");
       }
       const candidate = structuredClone(snapshot);
+      const clearedSources =
+        kind === "space" && "variables" in entity ? applySpaceProjectMode(candidate, entity) : [];
+      let savedEntity = structuredClone(entity);
+      if (kind === "project" && "archived" in savedEntity && "space_id" in savedEntity) {
+        const project = savedEntity;
+        const existing = snapshot.projects.find((existing) => existing.id === project.id);
+        const origin = snapshot.spaces.find((space) => space.id === project.space_id);
+        savedEntity = {
+          ...savedEntity,
+          global: savedEntity.global || existing?.global || origin?.use_global_projects || false,
+        };
+      }
       const candidateItems = candidate[COLLECTION[kind]] as { id: string }[];
       const candidateIndex = candidateItems.findIndex((e) => e.id === entity.id);
-      if (candidateIndex >= 0) candidateItems[candidateIndex] = structuredClone(entity);
-      else candidateItems.push(structuredClone(entity));
+      if (candidateIndex >= 0) candidateItems[candidateIndex] = savedEntity;
+      else candidateItems.push(savedEntity);
       if (
         kind === "space" ||
         kind === "project" ||
@@ -408,13 +420,22 @@ export function createMockBackend(
         kind === "flow"
       ) {
         const spaceId = kind === "space" ? entity.id : "space_id" in entity ? entity.space_id : null;
-        if (spaceId) validateProjectConfiguration(candidate, spaceId);
+        const globalChange =
+          (kind === "project" && "global" in savedEntity && savedEntity.global) ||
+          candidate.projects.some(
+            (project) =>
+              project.global && !snapshot.projects.find((existing) => existing.id === project.id)?.global,
+          );
+        for (const space of candidate.spaces) {
+          if (
+            (space.id === spaceId && !(kind === "project" && globalChange)) ||
+            (globalChange && space.use_global_projects)
+          )
+            validateProjectConfiguration(candidate, space.id, clearedSources);
+        }
       }
-      const items = list(kind);
-      const index = items.findIndex((e) => e.id === entity.id);
-      if (index >= 0) items[index] = structuredClone(entity);
-      else items.push(structuredClone(entity));
-      if (kind === "device" && index < 0) offline.add(entity.id);
+      Object.assign(snapshot, candidate);
+      if (kind === "device" && candidateIndex < 0) offline.add(entity.id);
       changed();
     },
     deleteEntity: async (kind, id) => {
@@ -441,7 +462,8 @@ export function createMockBackend(
         }
       }
       if (kind === "space") {
-        for (const key of ["projects", "sources", "destinations", "flows"] as const) {
+        snapshot.projects = snapshot.projects.filter((project) => project.global || project.space_id !== id);
+        for (const key of ["sources", "destinations", "flows"] as const) {
           (snapshot[key] as { space_id: string }[]) = (snapshot[key] as { space_id: string }[]).filter(
             (e) => e.space_id !== id,
           );

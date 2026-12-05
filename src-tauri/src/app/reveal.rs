@@ -155,7 +155,8 @@ fn load_project(
         return Ok(None);
     };
     let project: Project = load(store, project_id, "project")?;
-    if project.space_id != space_id {
+    let space: Space = load(store, space_id, "space")?;
+    if !project.belongs_to(&space) {
         return Err("Project belongs to a different space".into());
     }
     Ok(Some(project))

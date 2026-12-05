@@ -4,6 +4,7 @@ import { mockFiles } from "./files";
 import { rulesAllowPath } from "../../utils/file-rules";
 import { expandTemplate, previewVars, templateVars } from "../../utils/template";
 import { sourceBackupName } from "../../utils/names";
+import { projectBelongsToSpace } from "../../state/projects";
 
 /** Demo-only catalog: deterministic per-file evidence, never used by the real backend. */
 export function mockSafeCopyDetails(
@@ -20,7 +21,7 @@ export function mockSafeCopyDetails(
   const project = snapshot.projects.find((item) => item.id === context.projectId) ?? null;
   if (!source || !space || source.space_id !== context.spaceId)
     throw new Error("Source must belong to the workspace space");
-  if (context.projectId !== null && (!project || project.space_id !== space.id))
+  if (context.projectId !== null && (!project || !projectBelongsToSpace(project, space)))
     throw new Error("Project must belong to the workspace space");
   const device = snapshot.devices.find((item) => item.id === source.device_id);
   if (!device) throw new Error("Select a device for this source in its settings");

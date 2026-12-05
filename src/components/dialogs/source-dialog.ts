@@ -3,6 +3,7 @@ import { customElement, state } from "lit/decorators.js";
 import type { Source } from "../../api/types";
 import type { DialogRequest } from "../../state/dialogs";
 import { newSource } from "../../state/factories";
+import { projectsForSpace } from "../../state/projects";
 import { deviceById, mappingFor, nextPosition, spaceSources } from "../../state/selectors";
 import { previewVars } from "../../utils/template";
 import { sourceBackupName, sourceTaskName } from "../../utils/names";
@@ -70,7 +71,7 @@ export class OmbSourceDialog extends DialogBase<Extract<DialogRequest, { type: "
     const device = deviceById(snapshot, d.device_id);
     const folderError = formatFolderError(parseFormatFolders(this.folderText));
     const set = (patch: Partial<Source>) => (this.draft = { ...d, ...patch });
-    const projects = snapshot.projects.filter((p) => p.space_id === space.id && !p.archived);
+    const projects = projectsForSpace(snapshot, space.id).filter((p) => !p.archived);
     const scope = d.project_scope ?? { mode: "all" as const };
     const project =
       scope.mode === "selected"

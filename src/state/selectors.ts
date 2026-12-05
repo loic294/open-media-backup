@@ -11,6 +11,7 @@ import type {
 } from "../api/types";
 import { destinationTaskName, sourceTaskName } from "../utils/names";
 import { configuredDestinationApp } from "../utils/preview-apps";
+import { projectsForSpace } from "./projects";
 export { matchingProjects } from "./projects";
 
 export function sortedSpaces(s: Snapshot): Space[] {
@@ -24,9 +25,9 @@ export function activeSpace(s: Snapshot): Space | null {
 
 /** Projects of a space, active ones first. */
 export function spaceProjects(s: Snapshot, spaceId: string): Project[] {
-  return s.projects
-    .filter((p) => p.space_id === spaceId)
-    .sort((a, b) => Number(a.archived) - Number(b.archived) || a.name.localeCompare(b.name));
+  return projectsForSpace(s, spaceId).sort(
+    (a, b) => Number(a.archived) - Number(b.archived) || a.name.localeCompare(b.name),
+  );
 }
 
 const byPosition = <T extends { position: number }>(a: T, b: T) => a.position - b.position;

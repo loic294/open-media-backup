@@ -13,6 +13,8 @@ import {
   usesProjectVariables,
   validateProjectRanges,
   validateSourceDestination,
+  projectBelongsToSpace,
+  projectsForSpace,
 } from "../../state/projects";
 import { expandTemplate, previewVars, templateVars } from "../../utils/template";
 import { sanitizeBackupName, sourceBackupName } from "../../utils/names";
@@ -59,7 +61,8 @@ export function mockWorkspaceStatus(
   const project = projectId ? snapshot.projects.find((p) => p.id === projectId) : undefined;
   if (!space) throw new Error(`Space ${spaceId} not found`);
   if (projectId !== null && !project) throw new Error(`Project ${projectId} not found`);
-  if (project && project.space_id !== spaceId) throw new Error("Project must belong to the workspace space");
+  if (project && !projectBelongsToSpace(project, space))
+    throw new Error("Project must belong to the workspace space");
   const deviceOf = (id: string) => snapshot.devices.find((d) => d.id === id);
   const flows = snapshot.flows.filter((f) => f.space_id === spaceId);
   const flowStatuses: FlowStatus[] = flows.map((f) => {
@@ -86,10 +89,10 @@ export function mockWorkspaceStatus(
     let configError: string | null = null;
     if (space && src && dest) {
       try {
-        const projects = snapshot.projects.filter((p) => p.space_id === spaceId && !p.archived);
+        const projects = projectsForSpace(snapshot, spaceId).filter((p) => !p.archived);
         validateProjectRanges(projects, space.allow_project_overlap ?? true);
         validateSourceDestination(src, dest, space, projects);
-        if (!project && !snapshot.projects.some((p) => p.space_id === spaceId && !p.archived)) {
+        if (!project && !projects.length) {
           const vars = previewVars(space, null, sourceBackupName(src, deviceOf(src.device_id)));
           if (templateVars(src.path_template).some((name) => !(name in vars)))
             throw new Error("Source path requires project values or an unknown variable");
@@ -195,9 +198,8 @@ export function mockWorkspaceStatus(
             continue;
           const scope = source.project_scope ?? { mode: "all" };
           // Demo file capture times mirror mockFiles; real status uses classified routes.
-          const projects = snapshot.projects.filter(
+          const projects = projectsForSpace(snapshot, spaceId).filter(
             (project) =>
-              project.space_id === spaceId &&
               !project.archived &&
               scope.mode !== "none" &&
               (scope.mode !== "selected" || scope.project_ids.includes(project.id)) &&

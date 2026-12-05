@@ -177,6 +177,26 @@ export class OmbSpaceDialog extends DialogBase<Extract<DialogRequest, { type: "s
             )}
           </div>
         </div>
+        <section>
+          <label class="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              class="toggle mt-0.5"
+              aria-label="Use global projects"
+              .checked=${d.use_global_projects ?? false}
+              @change=${(e: Event) => (this.draft = { ...d, use_global_projects: (e.target as HTMLInputElement).checked })}
+            />
+            <span>
+              <span class="font-medium">Use global projects</span>
+              <span class="block text-sm text-base-content/60">
+                Share one project list with other global-mode spaces. Saving with this enabled promotes this
+                space's existing projects to global. Switching back to local leaves those projects global and
+                starts with an empty local list. Sources restricted to selected projects switch to no
+                projects.
+              </span>
+            </span>
+          </label>
+        </section>
         <section id="omb-space-vars">
           <h4 class="font-medium">Project variables</h4>
           <p class="text-sm text-base-content/60 mb-2">
@@ -297,8 +317,8 @@ export class OmbSpaceDialog extends DialogBase<Extract<DialogRequest, { type: "s
             <span>
               <span class="font-medium">Allow projects to have overlapping ranges</span>
               <span class="block text-sm text-base-content/60">
-                When disabled, saving a project with an inclusive capture range that overlaps another
-                project is rejected.
+                When disabled, saving a project with an inclusive capture range that overlaps another project
+                is rejected.
               </span>
             </span>
           </label>

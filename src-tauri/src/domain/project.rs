@@ -41,6 +41,8 @@ pub struct Project {
     pub name: String,
     pub values: BTreeMap<String, String>,
     pub archived: bool,
+    /// Shared across global-mode spaces; space_id retains the origin.
+    pub global: bool,
     /// Inclusive UTC bounds in Unix milliseconds. Unknown-zone captures remain
     /// unassigned until a timezone policy is configured. Both absent on legacy projects.
     pub start_time: Option<i64>,
@@ -64,6 +66,7 @@ impl Default for Project {
             name: String::new(),
             values: BTreeMap::new(),
             archived: false,
+            global: false,
             start_time: None,
             end_time: None,
             granularity: ProjectGranularity::Minute,
@@ -115,6 +118,14 @@ impl ProjectCaptureRange {
 }
 
 impl Project {
+    pub fn belongs_to(&self, space: &super::Space) -> bool {
+        if space.use_global_projects {
+            self.global
+        } else {
+            !self.global && self.space_id == space.id
+        }
+    }
+
     pub fn ranges(&self) -> Vec<ProjectCaptureRange> {
         self.capture_ranges.clone().unwrap_or_else(|| {
             vec![ProjectCaptureRange {

@@ -3,6 +3,7 @@ import { customElement, state } from "lit/decorators.js";
 import type { Destination } from "../../api/types";
 import type { DialogRequest } from "../../state/dialogs";
 import { newDestination } from "../../state/factories";
+import { projectsForSpace } from "../../state/projects";
 import { deviceById, mappingFor, nextPosition, spaceDestinations } from "../../state/selectors";
 import { appDisplayName, configuredDestinationApp } from "../../utils/preview-apps";
 import { previewVars, templateVars } from "../../utils/template";
@@ -108,7 +109,8 @@ export class OmbDestinationDialog extends DialogBase<
   override render() {
     const { snapshot, space } = this.store;
     if (!snapshot || !space) return nothing;
-    const project = snapshot.projects.find((item) => item.space_id === space.id && !item.archived) ?? null;
+    const projects = projectsForSpace(snapshot, space.id).filter((item) => !item.archived);
+    const project = projects[0] ?? null;
     const d = this.draft;
     const isApp = (d.kind ?? "folder") === "app";
     const localAppPath =
@@ -121,9 +123,7 @@ export class OmbDestinationDialog extends DialogBase<
     const projectVariableNames = [
       ...new Set([
         ...space.variables.map((variable) => variable.name),
-        ...snapshot.projects
-          .filter((item) => item.space_id === space.id && !item.archived)
-          .flatMap((item) => Object.keys(item.values)),
+        ...projects.flatMap((item) => Object.keys(item.values)),
       ]),
     ];
     const knownTemplateVariables = new Set(["project", "project_name", ...projectVariableNames]);

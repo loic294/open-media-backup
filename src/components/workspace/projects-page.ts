@@ -3,7 +3,13 @@ import { customElement, state } from "lit/decorators.js";
 import type { Project, ProjectCaptureRange } from "../../api/types";
 import type { DialogRequest } from "../../state/dialogs";
 import { newProject } from "../../state/factories";
-import { nextProjectColor, PROJECT_COLORS, projectRanges } from "../../state/projects";
+import {
+  nextProjectColor,
+  PROJECT_COLORS,
+  projectRanges,
+  projectsForSpace,
+  projectBelongsToSpace,
+} from "../../state/projects";
 import { spaceProjects } from "../../state/selectors";
 import { formatProjectTime } from "../../utils/project-time";
 import { DialogBase } from "../dialogs/dialog-base";
@@ -34,12 +40,23 @@ export class OmbProjectsPage extends DialogBase<Extract<DialogRequest, { type: "
     if (initial) this.draft = structuredClone(initial);
   }
 
+  override willUpdate(): void {
+    const { snapshot, space } = this.store;
+    if (!snapshot || !space || !this.draft) return;
+    const saved = snapshot.projects.find((project) => project.id === this.draft!.id);
+    if (!projectBelongsToSpace(saved ?? this.draft, space)) {
+      this.draft = null;
+    } else if (saved && saved.global !== this.draft.global) {
+      this.draft = { ...this.draft, global: saved.global };
+    }
+  }
+
   #create() {
     const { snapshot, space } = this.store;
     if (!snapshot || !space) return;
     this.draft = {
       ...newProject(space, ""),
-      color: nextProjectColor(snapshot.projects.filter((project) => project.space_id === space.id)),
+      color: nextProjectColor(projectsForSpace(snapshot, space.id)),
     };
   }
 
@@ -65,7 +82,9 @@ export class OmbProjectsPage extends DialogBase<Extract<DialogRequest, { type: "
     this.store.open({
       type: "confirm",
       title: `Delete “${this.draft.name}”?`,
-      message: "The project and its variable values are removed. Files and backup history are kept.",
+      message: this.draft.global
+        ? "This global project is removed from every global-mode space. Files and backup history are kept."
+        : "The project and its variable values are removed. Files and backup history are kept.",
       confirmLabel: "Delete project",
       danger: true,
       onConfirm: async () => {
@@ -110,7 +129,9 @@ export class OmbProjectsPage extends DialogBase<Extract<DialogRequest, { type: "
           <section class="card bg-base-200 min-h-96" aria-label=${`Projects in ${space.name}`}>
             <div class="card-body p-4">
               <div class="flex items-center gap-3">
-                <h2 class="card-title text-base">Projects in ${space.name}</h2>
+                <h2 class="card-title text-base">
+                  ${space.use_global_projects ? "Global projects" : `Projects in ${space.name}`}
+                </h2>
                 <span class="badge badge-ghost"
                   >${projects.length} ${projects.length === 1 ? "project" : "projects"}</span
                 >
@@ -150,7 +171,7 @@ export class OmbProjectsPage extends DialogBase<Extract<DialogRequest, { type: "
                       </div>`;
                     })
                   : html`<p class="text-sm text-base-content/60 py-8 text-center">
-                      No projects in this space yet.
+                      ${space.use_global_projects ? "No global projects yet." : "No projects in this space yet."}
                     </p>`
               }
               <p class="text-xs text-base-content/60 rounded-field bg-base-100 p-3">

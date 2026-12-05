@@ -12,6 +12,7 @@ export function newSpace(name: string, position: number): Space {
     variables: [{ name: "project_name", default_value: "", required: true }],
     backup_marker_template: "{date}_{project_name}",
     allow_project_overlap: true,
+    use_global_projects: false,
     final_copies_required: 2,
     temporary_copies_per_final: 0,
   };
@@ -26,6 +27,7 @@ export function newProject(space: Space, name: string): Project {
     name,
     values,
     archived: false,
+    global: space.use_global_projects ?? false,
     start_time: null,
     end_time: null,
     granularity: "day",

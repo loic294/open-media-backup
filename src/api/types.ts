@@ -35,6 +35,8 @@ export interface Space {
   final_copies_required?: number;
   /** Missing in older snapshots means true. */
   allow_project_overlap?: boolean;
+  /** Missing in older snapshots means the space uses its own local projects. */
+  use_global_projects?: boolean;
   /** 0 or missing means temporary destinations never count as safe copies. */
   temporary_copies_per_final?: number;
   /** Missing on older snapshots means skipped conflicts do not count as safe copies. */
@@ -60,6 +62,8 @@ export interface Project extends ProjectCaptureRange {
   name: string;
   values: Record<string, string>;
   archived: boolean;
+  /** Global projects are shared; space_id retains their originating space. */
+  global?: boolean;
   /** Authoritative when present; otherwise use the legacy single-range fields. */
   capture_ranges?: ProjectCaptureRange[] | null;
   color?: string;

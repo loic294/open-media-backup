@@ -13,8 +13,10 @@ import {
   withProjectRanges,
   validateProjectRanges,
   validateSourceDestination,
+  projectsForSpace,
 } from "./projects";
 import { previewVars } from "../utils/template";
+import { spaceProjects } from "./selectors";
 
 const time = (date: string) => Date.parse(date);
 const range = (
@@ -27,6 +29,100 @@ const range = (
   range_is_exact: false,
   start_time: time(start),
   end_time: time(end),
+});
+
+describe("global project modes", () => {
+  it("defaults to isolated local lists and promotes all projects without changing their identity", async () => {
+    const backend = createMockBackend();
+    const before = await backend.getSnapshot();
+    const space = before.spaces[0];
+    const own = projectsForSpace(before, space.id);
+    expect(own.length).toBeGreaterThan(0);
+    expect(own.every((project) => !project.global)).toBe(true);
+    await backend.saveEntity("project", { ...own[0], archived: true });
+    await backend.saveEntity("space", { ...space, use_global_projects: true });
+    const promoted = await backend.getSnapshot();
+    expect(projectsForSpace(promoted, space.id).map((project) => project.id)).toEqual(own.map((p) => p.id));
+    expect(promoted.projects.filter((p) => p.space_id === space.id).every((p) => p.global)).toBe(true);
+    expect(promoted.projects.find((p) => p.id === own[0].id)).toEqual({
+      ...own[0],
+      archived: true,
+      global: true,
+    });
+    for (const other of promoted.spaces.filter((item) => item.id !== space.id)) {
+      expect(projectsForSpace(promoted, other.id).some((p) => own.some((item) => item.id === p.id))).toBe(
+        false,
+      );
+    }
+  });
+
+  it("shares global projects, leaves them global on return to local, and clears only selected sources", async () => {
+    const backend = createMockBackend();
+    const before = await backend.getSnapshot();
+    const first = before.spaces[0];
+    const second = before.spaces[1];
+    const source = before.sources.find((source) => source.space_id === first.id)!;
+    const project = projectsForSpace(before, first.id)[0];
+    await backend.saveEntity("source", {
+      ...source,
+      project_scope: { mode: "selected", project_ids: [project.id] },
+    });
+    await backend.saveEntity("space", { ...first, use_global_projects: true });
+    await backend.saveEntity("space", { ...second, use_global_projects: true });
+    const global = await backend.getSnapshot();
+    expect(spaceProjects(global, first.id)).toEqual(spaceProjects(global, second.id));
+    expect(global.sources.find((item) => item.id === source.id)?.project_scope).toEqual({
+      mode: "selected",
+      project_ids: [project.id],
+    });
+    const newGlobal = newProject(
+      global.spaces.find((s) => s.id === second.id)!,
+      "Shared new project",
+    );
+    await backend.saveEntity("project", newGlobal);
+    await backend.saveEntity("space", { ...first, use_global_projects: false });
+    const local = await backend.getSnapshot();
+    expect(projectsForSpace(local, first.id)).toEqual([]);
+    expect(projectsForSpace(local, second.id).some((p) => p.id === newGlobal.id)).toBe(true);
+    expect(local.sources.find((item) => item.id === source.id)?.project_scope).toEqual({ mode: "none" });
+    for (const other of before.sources.filter((item) => item.id !== source.id)) {
+      expect(local.sources.find((item) => item.id === other.id)?.project_scope).toEqual(other.project_scope);
+    }
+    // A stale editor cannot demote a promoted project, even after its origin goes local.
+    await backend.saveEntity("project", { ...project, name: "Shared rename" });
+    const renamed = await backend.getSnapshot();
+    expect(projectsForSpace(renamed, first.id)).toEqual([]);
+    expect(projectsForSpace(renamed, second.id).find((p) => p.id === project.id)).toMatchObject({
+      name: "Shared rename",
+      global: true,
+    });
+    await backend.deleteEntity("space", first.id);
+    expect(projectsForSpace(await backend.getSnapshot(), second.id).some((p) => p.id === project.id)).toBe(
+      true,
+    );
+  });
+
+  it("matches shared projects in another space while excluding local and archived projects", () => {
+    const snapshot = demoSnapshot();
+    const source = snapshot.sources[0];
+    const space = snapshot.spaces.find((s) => s.id === source.space_id)!;
+    const shared = { ...range("Shared", "2026-01-01T00:00:00Z"), global: true, space_id: "other" };
+    snapshot.projects = [
+      shared,
+      { ...shared, id: "archived", archived: true },
+      {
+        ...shared,
+        id: "local",
+        global: false,
+        space_id: space.id,
+      },
+    ];
+    expect(matchingProjects(snapshot, source, shared.start_time).map((p) => p.id)).toEqual(["local"]);
+    space.use_global_projects = true;
+    expect(matchingProjects(snapshot, source, shared.start_time).map((p) => p.id)).toEqual([shared.id]);
+    source.project_scope = { mode: "selected", project_ids: [shared.id] };
+    expect(matchingProjects(snapshot, source, shared.start_time)).toEqual([shared]);
+  });
 });
 
 describe("project default colors", () => {

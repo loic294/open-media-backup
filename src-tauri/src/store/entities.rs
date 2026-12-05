@@ -196,25 +196,34 @@ impl Store {
 
     /// Saves entities, emitting one op per changed top-level field.
     pub fn put_all<E: Entity>(&self, entities: &[E]) -> StoreResult<()> {
-        let mut changed = false;
+        let documents = entities
+            .iter()
+            .map(|entity| Ok((E::KIND, serde_json::to_value(entity)?)))
+            .collect::<StoreResult<Vec<_>>>()?;
+        self.put_batch(&documents)
+    }
+
+    /// Commits related configuration changes together, including their sync operations.
+    pub fn put_batch(&self, documents: &[(EntityKind, Value)]) -> StoreResult<()> {
+        let mut kinds = Vec::new();
         {
             let mut conn = self.conn.lock();
             let tx = conn.transaction()?;
-            for entity in entities {
-                if entity.id().is_empty() {
-                    return Err(StoreError::Invalid(format!(
-                        "{} without id",
-                        E::KIND.as_str()
-                    )));
+            for (kind, value) in documents {
+                let id = value.get("id").and_then(Value::as_str).unwrap_or("");
+                if id.is_empty() {
+                    return Err(StoreError::Invalid(format!("{} without id", kind.as_str())));
                 }
-                for op in self.diff_ops(&tx, E::KIND, entity.id(), serde_json::to_value(entity)?)? {
-                    changed |= apply_op(&tx, &op)?;
+                for op in self.diff_ops(&tx, *kind, id, value.clone())? {
+                    if apply_op(&tx, &op)? && !kinds.contains(&kind.as_str().to_string()) {
+                        kinds.push(kind.as_str().to_string());
+                    }
                 }
             }
             tx.commit()?;
         }
-        if changed {
-            self.notify(vec![E::KIND.as_str().to_string()], false);
+        if !kinds.is_empty() {
+            self.notify(kinds, false);
         }
         Ok(())
     }

@@ -68,12 +68,16 @@ impl Source {
         }
     }
 
-    pub fn validate_projects(&self, projects: &[super::Project]) -> Result<(), String> {
+    pub fn validate_projects(
+        &self,
+        space: &super::Space,
+        projects: &[super::Project],
+    ) -> Result<(), String> {
         if let ProjectScope::Selected { project_ids } = &self.project_scope {
             if project_ids.iter().any(|id| {
                 !projects
                     .iter()
-                    .any(|project| &project.id == id && project.space_id == self.space_id)
+                    .any(|project| &project.id == id && project.belongs_to(space))
             }) {
                 return Err(
                     "Source references a project outside its space or a missing project".into(),

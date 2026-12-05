@@ -59,6 +59,35 @@ describe("project management page", () => {
     expect(page.querySelector('[aria-label^="Use "]')).toBeNull();
   });
 
+  it("shows shared projects from other spaces and clears the editor when returning to local", async () => {
+    store.snapshot = demoSnapshot();
+    const space = store.space!;
+    space.use_global_projects = true;
+    const project = store.snapshot.projects[0];
+    store.snapshot.projects = [
+      { ...project, id: "global", space_id: "other", name: "Shared project", global: true },
+      { ...project, id: "hidden-local", space_id: space.id, name: "Hidden local", global: false },
+    ];
+    page = new OmbProjectsPage();
+    page.request = { type: "projects" };
+    document.body.append(page);
+    await page.updateComplete;
+    await page.querySelector("omb-modal")!.updateComplete;
+    expect(page.textContent).toContain("Global projects");
+    expect(page.textContent).toContain("Shared project");
+    expect(page.textContent).not.toContain("Hidden local");
+    expect(page.querySelector<HTMLInputElement>('[aria-label="Project name"]')?.value).toBe("Shared project");
+    // A normal global-to-local transition has promoted the space's previous local projects.
+    store.snapshot.projects = store.snapshot.projects.filter((p) => p.global);
+    space.use_global_projects = false;
+    store.dispatchEvent(new Event("change"));
+    await page.updateComplete;
+    await page.querySelector("omb-modal")!.updateComplete;
+    expect(page.textContent).toContain("No projects in this space yet.");
+    expect(page.querySelector('[aria-label="Project name"]')).toBeNull();
+    expect(page.textContent).not.toContain("Shared project");
+  });
+
   it("lays out the workspace header with space identity, pending status, and project actions", async () => {
     store.snapshot = demoSnapshot();
     store.dialogs = [];

@@ -76,8 +76,22 @@ Project-tagged thumbnails have a thicker border in the first matching project's
 color, with filled project-color pills underneath and contrasting labels.
 Selected thumbnails retain the primary-colored selection ring.
 
+Each space defaults to **local projects**. Enable **Use global projects** in its
+settings and save to promote all its existing projects (including archived ones)
+into one shared global list. Global-mode spaces use only this shared list;
+creating, editing, archiving, or deleting a global project affects all of them.
+Project IDs, capture ranges, values, and backup history are preserved. Variable
+definitions and routing/copy policies still belong to each space.
+
+Switching back to local leaves the promoted projects global and starts with an
+empty local list. Sources restricted to selected global projects switch to
+**No projects**; all-project and no-project source scopes stay unchanged.
+Project-dependent paths may then need a new local project or a source/destination
+settings update before transfers can run. Deleting the originating space does
+not delete its global projects. Project mode and promotions sync with the catalog.
+
 New projects get a random default from the project color palette, excluding the
-colors of the last three projects in the same space (including archived projects).
+colors of the last three projects in the applicable local or global list (including archived projects).
 Recency uses the tail of the snapshot's project order, where newly created projects
 are appended—not the management page's alphabetical/archived display sorting.
 Projects do not store creation timestamps, so restored/synced snapshots use their

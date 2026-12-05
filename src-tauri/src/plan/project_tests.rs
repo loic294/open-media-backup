@@ -30,10 +30,12 @@ fn legacy_serialization_defaults_and_new_fields_round_trip() {
     assert!(!legacy.matches_capture_time(Some(0)));
     assert_eq!(legacy.granularity, ProjectGranularity::Minute);
     assert!(!legacy.range_is_exact);
+    assert!(!legacy.global);
     let space: Space = serde_json::from_str(r#"{"id":"space"}"#).unwrap();
     assert_eq!(space.final_copies_required, 2);
     assert_eq!(space.hash_algo, HashAlgo::Blake3);
     assert!(space.allow_project_overlap);
+    assert!(!space.use_global_projects);
     assert_eq!(space.temporary_copies_per_final, 0);
     assert!(!space.skip_counts_as_safe_copy);
     let explicit_xxh64: Space =
@@ -64,6 +66,68 @@ fn legacy_serialization_defaults_and_new_fields_round_trip() {
         serde_json::from_value::<Project>(serde_json::to_value(&p).unwrap()).unwrap(),
         p
     );
+}
+
+#[test]
+fn global_projects_route_in_other_spaces_and_local_mode_excludes_them() {
+    let fx = Fixture::new();
+    let space = Space {
+        use_global_projects: true,
+        ..fx.space.clone()
+    };
+    fx.store.put(&space).unwrap();
+    let shared = Project {
+        id: "shared".into(),
+        space_id: "origin".into(),
+        global: true,
+        ..project(
+            "shared",
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:00Z",
+            ProjectGranularity::Day,
+        )
+    };
+    fx.store.put(&shared).unwrap();
+    let mut source = fx.source.clone();
+    source.project_scope = ProjectScope::Selected {
+        project_ids: vec![shared.id.clone()],
+    };
+    fx.store.put(&source).unwrap();
+    let mut destination = fx.destination.clone();
+    destination.path_template = "{project_name}".into();
+    destination.subfolder_per_source = false;
+    fx.store.put(&destination).unwrap();
+    fx.write_card_file("DCIM/A.JPG", b"x");
+    let context = WorkspaceContext {
+        space_id: space.id.clone(),
+        project_id: Some(shared.id.clone()),
+    };
+    let ctx = resolve_workspace_flow(&fx.store, &fx.resolver, &context, &fx.flow.id).unwrap();
+    assert!(ctx.config_error.is_none(), "{:?}", ctx.config_error);
+    assert_eq!(ctx.projects, vec![shared.clone()]);
+    let catalog = Catalog::load(&fx.store).unwrap();
+    let files = source_files(ctx.source_root.as_deref(), "DCIM", "card", &catalog);
+    let captures = HashMap::from([("A.JPG".into(), time("2026-01-01T12:00:00Z"))]);
+    let planned = classify_files_with_capture_times(&ctx, &catalog, files, &captures, None);
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].project_id.as_deref(), Some("shared"));
+    assert_eq!(planned[0].target_path.as_deref(), Some("shared/A.JPG"));
+    assert_eq!(planned[0].category, Category::ToTransfer);
+    // The legacy flow wrapper must use the flow's space, not the project's origin.
+    assert!(resolve_flow(&fx.store, &fx.resolver, "shared", &fx.flow.id).is_ok());
+    fx.store.put(&fx.space).unwrap();
+    assert!(context.load(&fx.store).is_err());
+    let local_context = WorkspaceContext {
+        project_id: None,
+        ..context
+    };
+    let local =
+        resolve_workspace_flow(&fx.store, &fx.resolver, &local_context, &fx.flow.id).unwrap();
+    assert!(local.projects.iter().all(|p| !p.global));
+    assert!(local
+        .config_error
+        .unwrap()
+        .contains("Source references a project"));
 }
 
 #[test]

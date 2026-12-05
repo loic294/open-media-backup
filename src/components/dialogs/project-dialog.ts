@@ -3,7 +3,13 @@ import { customElement, state } from "lit/decorators.js";
 import type { Project, Space } from "../../api/types";
 import type { DialogRequest } from "../../state/dialogs";
 import { newProject } from "../../state/factories";
-import { nextProjectColor, PROJECT_COLORS, projectRanges, withProjectRanges } from "../../state/projects";
+import {
+  nextProjectColor,
+  PROJECT_COLORS,
+  projectRanges,
+  projectsForSpace,
+  withProjectRanges,
+} from "../../state/projects";
 import { deviceById, mappingFor, spaceDestinations } from "../../state/selectors";
 import { destinationTaskName } from "../../utils/names";
 import { configuredDestinationApp } from "../../utils/preview-apps";
@@ -74,9 +80,7 @@ export class OmbProjectDialog extends DialogBase<Extract<DialogRequest, { type: 
     const existing = this.store.snapshot!.projects.find((p) => p.id === this.request.projectId);
     this.draft = existing ? structuredClone(existing) : newProject(this.store.space!, "");
     if (!existing) {
-      this.draft.color = nextProjectColor(
-        this.store.snapshot!.projects.filter((project) => project.space_id === this.store.space!.id),
-      );
+      this.draft.color = nextProjectColor(projectsForSpace(this.store.snapshot!, this.store.space!.id));
     }
     if (
       (!this.request.projectId || this.request.appendRange) &&
@@ -120,7 +124,9 @@ export class OmbProjectDialog extends DialogBase<Extract<DialogRequest, { type: 
     this.store.open({
       type: "confirm",
       title: `Delete “${this.draft.name}”?`,
-      message: "The project and its variable values are removed. Files and backup history are kept.",
+      message: this.draft.global
+        ? "This global project is removed from every global-mode space. Files and backup history are kept."
+        : "The project and its variable values are removed. Files and backup history are kept.",
       confirmLabel: "Delete project",
       danger: true,
       onConfirm: async () => {
@@ -226,7 +232,7 @@ export class OmbProjectDialog extends DialogBase<Extract<DialogRequest, { type: 
     `;
     return html`<omb-modal
       heading=${this.#isNew ? "New project" : "Edit project"}
-      subheading=${`In ${space.name}`}
+      subheading=${d.global ? `Global project · Shared across global-mode spaces` : `In ${space.name}`}
       icon="folder-plus"
       @close=${this.onClosed}
       .body=${body}

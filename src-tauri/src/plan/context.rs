@@ -42,7 +42,7 @@ impl WorkspaceContext {
             .as_deref()
             .map(|id| load(store, id, "project"))
             .transpose()?;
-        if project.as_ref().is_some_and(|p| p.space_id != space.id) {
+        if project.as_ref().is_some_and(|p| !p.belongs_to(&space)) {
             return Err(PlanError::InvalidContext(
                 "Project must belong to the workspace space".into(),
             ));
@@ -93,7 +93,11 @@ pub fn resolve_flow(
     project_id: &str,
     flow_id: &str,
 ) -> Result<FlowContext, PlanError> {
-    let context = WorkspaceContext::for_project(store, project_id)?;
+    let flow: Flow = load(store, flow_id, "flow")?;
+    let context = WorkspaceContext {
+        space_id: flow.space_id,
+        project_id: Some(project_id.into()),
+    };
     resolve_workspace_flow(store, resolver, &context, flow_id)
 }
 
@@ -145,7 +149,11 @@ pub fn resolve_workspace_flow(
         .flatten();
 
     let mut errors = Vec::new();
-    let all_projects: Vec<Project> = store.list_by::<Project>("space_id", &space.id)?;
+    let all_projects: Vec<Project> = store
+        .list::<Project>()?
+        .into_iter()
+        .filter(|project| project.belongs_to(&space))
+        .collect();
     let projects: Vec<Project> = all_projects
         .iter()
         .filter(|project| !project.archived)
@@ -158,7 +166,7 @@ pub fn resolve_workspace_flow(
     {
         errors.push(error);
     }
-    if let Err(error) = source.validate_projects(&all_projects) {
+    if let Err(error) = source.validate_projects(&space, &all_projects) {
         errors.push(error);
     }
     let mut vars = if matches!(source.project_scope, crate::domain::ProjectScope::None) {

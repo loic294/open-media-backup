@@ -9,6 +9,36 @@ import type {
 } from "../api/types";
 import { templateVars } from "../utils/template";
 
+export function projectBelongsToSpace(project: Project, space: Space): boolean {
+  return space.use_global_projects
+    ? project.global === true
+    : !project.global && project.space_id === space.id;
+}
+
+/** Keeps snapshot insertion order for palette recency and routing. */
+export function projectsForSpace(snapshot: Snapshot, spaceId: string): Project[] {
+  const space = snapshot.spaces.find((item) => item.id === spaceId);
+  return space ? snapshot.projects.filter((project) => projectBelongsToSpace(project, space)) : [];
+}
+
+export function applySpaceProjectMode(snapshot: Snapshot, space: Space): string[] {
+  const previous = snapshot.spaces.find((item) => item.id === space.id);
+  const clearedSources: string[] = [];
+  if (space.use_global_projects && !previous?.use_global_projects) {
+    for (const project of snapshot.projects) {
+      if (project.space_id === space.id && !project.global) project.global = true;
+    }
+  } else if (previous?.use_global_projects && !space.use_global_projects) {
+    for (const source of snapshot.sources) {
+      if (source.space_id === space.id && source.project_scope?.mode === "selected") {
+        source.project_scope = { mode: "none" };
+        clearedSources.push(source.id);
+      }
+    }
+  }
+  return clearedSources;
+}
+
 export const PROJECT_COLORS = [
   "#A78BFA",
   "#38BDF8",
@@ -184,9 +214,8 @@ export function matchingProjects(
 ): Project[] {
   const scope = source.project_scope ?? { mode: "all" };
   if (scope.mode === "none") return [];
-  return snapshot.projects.filter(
+  return projectsForSpace(snapshot, source.space_id).filter(
     (project) =>
-      project.space_id === source.space_id &&
       !project.archived &&
       (scope.mode === "all" || scope.project_ids.includes(project.id)) &&
       matchesCaptureTime(project, captureTime),
@@ -223,10 +252,14 @@ export function validateSourceDestination(
   }
 }
 
-export function validateProjectConfiguration(snapshot: Snapshot, spaceId: string): void {
+export function validateProjectConfiguration(
+  snapshot: Snapshot,
+  spaceId: string,
+  clearedSources: readonly string[] = [],
+): void {
   const space = snapshot.spaces.find((s) => s.id === spaceId);
   if (!space) throw new Error("Space not found");
-  const projects = snapshot.projects.filter((p) => p.space_id === spaceId);
+  const projects = projectsForSpace(snapshot, spaceId);
   validateProjectRanges(projects, space.allow_project_overlap ?? true);
   for (const source of snapshot.sources.filter((s) => s.space_id === spaceId)) {
     if (
@@ -237,6 +270,7 @@ export function validateProjectConfiguration(snapshot: Snapshot, spaceId: string
     }
   }
   for (const flow of snapshot.flows.filter((f) => f.space_id === spaceId)) {
+    if (clearedSources.includes(flow.source_id)) continue;
     const source = snapshot.sources.find((s) => s.id === flow.source_id);
     const destination = snapshot.destinations.find((d) => d.id === flow.destination_id);
     if (source && destination) validateSourceDestination(source, destination, space, projects);

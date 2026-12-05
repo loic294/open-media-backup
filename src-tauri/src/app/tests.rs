@@ -27,6 +27,144 @@ fn wait_idle(core: &AppCore) {
 }
 
 #[test]
+fn global_project_transition_is_persistent_shared_and_syncs_without_demotion() {
+    use super::entities::{delete_entity, save_entity};
+    use crate::domain::{Project, ProjectScope, Space};
+    use crate::store::{Store, VersionVector};
+    let fx = Fixture::new();
+    let mut source = fx.source.clone();
+    source.project_scope = ProjectScope::Selected {
+        project_ids: vec![fx.project.id.clone()],
+    };
+    fx.store.put(&source).unwrap();
+    let mut global_space = fx.space.clone();
+    global_space.use_global_projects = true;
+    save_entity(
+        &fx.store,
+        "space",
+        serde_json::to_value(&global_space).unwrap(),
+    )
+    .unwrap();
+    let promoted = fx.store.get::<Project>(&fx.project.id).unwrap().unwrap();
+    assert!(promoted.global);
+    assert_eq!(promoted.id, fx.project.id);
+    assert_eq!(promoted.values, fx.project.values);
+    let other = Space {
+        id: "other".into(),
+        use_global_projects: true,
+        ..Default::default()
+    };
+    fx.store.put(&other).unwrap();
+    assert!(promoted.belongs_to(&other));
+    assert_eq!(
+        fx.store
+            .get::<Source>(&source.id)
+            .unwrap()
+            .unwrap()
+            .project_scope,
+        source.project_scope
+    );
+    save_entity(&fx.store, "space", serde_json::to_value(&fx.space).unwrap()).unwrap();
+    assert!(
+        fx.store
+            .get::<Project>(&fx.project.id)
+            .unwrap()
+            .unwrap()
+            .global
+    );
+    assert!(!promoted.belongs_to(&fx.space));
+    assert_eq!(
+        fx.store
+            .get::<Source>(&source.id)
+            .unwrap()
+            .unwrap()
+            .project_scope,
+        ProjectScope::None
+    );
+    save_entity(
+        &fx.store,
+        "project",
+        serde_json::to_value(&fx.project).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        fx.store
+            .get::<Project>(&fx.project.id)
+            .unwrap()
+            .unwrap()
+            .global
+    );
+    delete_entity(&fx.store, "space", &fx.space.id).unwrap();
+    assert!(
+        fx.store
+            .get::<Project>(&fx.project.id)
+            .unwrap()
+            .unwrap()
+            .global
+    );
+    let peer = Store::open_in_memory().unwrap();
+    peer.apply_remote(
+        &fx.store
+            .ops_since(&VersionVector::default(), 10000)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(peer
+        .get::<Project>(&fx.project.id)
+        .unwrap()
+        .unwrap()
+        .belongs_to(&other));
+    assert!(peer.get::<Space>(&fx.space.id).unwrap().is_none());
+}
+
+#[test]
+fn conflicting_global_project_promotion_rolls_back_space_projects_and_source_scopes() {
+    use super::entities::save_entity;
+    use crate::domain::{Project, Space};
+    let fx = Fixture::new();
+    let local = Project {
+        start_time: Some(0),
+        end_time: Some(100),
+        range_is_exact: true,
+        ..fx.project.clone()
+    };
+    let shared = Project {
+        id: "shared".into(),
+        space_id: "other".into(),
+        global: true,
+        ..local.clone()
+    };
+    let other = Space {
+        id: "other".into(),
+        use_global_projects: true,
+        allow_project_overlap: false,
+        ..Default::default()
+    };
+    fx.store.put_all(&[local.clone(), shared]).unwrap();
+    fx.store.put(&other).unwrap();
+    let global = Space {
+        use_global_projects: true,
+        ..fx.space.clone()
+    };
+    let version = fx.store.version_vector().unwrap();
+    assert!(
+        save_entity(&fx.store, "space", serde_json::to_value(global).unwrap())
+            .unwrap_err()
+            .contains("overlap")
+    );
+    assert_eq!(
+        fx.store.get::<Space>(&fx.space.id).unwrap(),
+        Some(fx.space.clone())
+    );
+    assert_eq!(fx.store.get::<Project>(&local.id).unwrap(), Some(local));
+    assert_eq!(
+        fx.store.get::<Source>(&fx.source.id).unwrap(),
+        Some(fx.source.clone())
+    );
+    assert!(fx.store.ops_since(&version, 10000).unwrap().is_empty());
+}
+
+#[test]
 fn source_format_folders_save_rejects_invalid_paths_without_changing_configuration() {
     use super::entities::save_entity;
     let fx = Fixture::new();

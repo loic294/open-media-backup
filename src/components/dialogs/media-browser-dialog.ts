@@ -5,7 +5,7 @@ import type { FileCategory } from "../../api/types";
 import type { Project, Snapshot, Source, WorkspaceContext } from "../../api/types";
 import type { DialogRequest } from "../../state/dialogs";
 import { selectMedia, type MediaSelection } from "../../state/media-selection";
-import { matchingProjects } from "../../state/projects";
+import { matchingProjects, projectsForSpace } from "../../state/projects";
 import { deviceById } from "../../state/selectors";
 import { sourceTaskName } from "../../utils/names";
 import { debounce } from "../../utils/debounce";
@@ -57,10 +57,8 @@ function projectsForMedia(snapshot: Snapshot, source: Source, item: BrowserMedia
   const matchedIds = new Set(
     matchingProjects(snapshot, source, item.file.capture_time).map((project) => project.id),
   );
-  return snapshot.projects.filter(
-    (project) =>
-      project.space_id === source.space_id &&
-      (matchedIds.has(project.id) || item.projectIds.includes(project.id)),
+  return projectsForSpace(snapshot, source.space_id).filter(
+    (project) => matchedIds.has(project.id) || item.projectIds.includes(project.id),
   );
 }
 
@@ -120,18 +118,19 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
       source,
       flows: snapshot?.flows.filter((flow) => flow.source_id === source?.id),
       destinations: snapshot?.destinations.filter((destination) => destination.space_id === source?.space_id),
-      projects: snapshot?.projects
-        .filter((project) => project.space_id === source?.space_id)
-        .map((project) => [
-          project.id,
-          project.start_time ?? null,
-          project.end_time ?? null,
-          project.granularity ?? "minute",
-          project.range_is_exact ?? false,
-          project.capture_ranges ?? null,
-          project.name,
-          project.values,
-        ]),
+      projects:
+        snapshot && source
+          ? projectsForSpace(snapshot, source.space_id).map((project) => [
+              project.id,
+              project.start_time ?? null,
+              project.end_time ?? null,
+              project.granularity ?? "minute",
+              project.range_is_exact ?? false,
+              project.capture_ranges ?? null,
+              project.name,
+              project.values,
+            ])
+          : [],
     });
   }
 
@@ -293,17 +292,17 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
       }
       const range = captureRange(times);
       if (!this.isConnected || JSON.stringify(this.store.context) !== context) return;
+      const snapshot = this.store.snapshot;
+      const workspace = this.store.context;
+      if (!snapshot || !workspace) return;
       if (!range) {
         this.selectionError = "None of the selected files have a capture date with a known timezone.";
         return;
       }
       if (
         targetProjectId &&
-        !this.store.snapshot?.projects.some(
-          (project) =>
-            project.id === targetProjectId &&
-            project.space_id === this.#context?.spaceId &&
-            !project.archived,
+        !projectsForSpace(snapshot, workspace.spaceId).some(
+          (project) => project.id === targetProjectId && !project.archived,
         )
       ) {
         this.selectionError = "The selected project is no longer available. Choose another project.";
@@ -546,9 +545,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
       ${this.selectionError ? html`<p class="text-sm text-warning" role=${this.selectionError.startsWith("Could not") ? "alert" : "status"}>${this.selectionError}</p>` : nothing}
       ${this.selection.selected.size && !range && !this.selectionError && !this.creatingProject ? html`<p class="text-sm text-base-content/60" role="status">Project dates span the earliest and latest capture dates in the selection. Files without a capture date are skipped.</p>` : nothing}
     </div>`;
-    const projects = snapshot.projects.filter(
-      (project) => project.space_id === source.space_id && !project.archived,
-    );
+    const projects = projectsForSpace(snapshot, source.space_id).filter((project) => !project.archived);
     const actions = html` <button class="btn btn-ghost" @click=${() => this.dismiss()}>Close</button>
       <select
         class="select select-sm max-w-xs"

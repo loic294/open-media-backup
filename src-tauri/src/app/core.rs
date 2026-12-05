@@ -2,7 +2,7 @@ use super::{
     entities, files, resolve_reveal_path, reveal_space_id, AppSettings, FilePage, ListFilesRequest,
     ListWorkspaceFilesRequest, RevealKind, Snapshot,
 };
-use crate::domain::{Destination, DestinationKind, Project};
+use crate::domain::{Destination, DestinationKind, Project, Space};
 use crate::plan::{
     workspace_status, Catalog, FailureMap, ProjectStatus, RootResolver, WorkspaceContext,
     WorkspaceStatus,
@@ -283,11 +283,16 @@ impl AppCore {
     ) -> Result<PathBuf, String> {
         let fallback_project_id = if project_id.is_none() {
             let space_id = reveal_space_id(&self.store, kind, id)?;
+            let space = self
+                .store
+                .get::<Space>(&space_id)
+                .map_err(|e| e.to_string())?
+                .ok_or("space not found")?;
             self.store
-                .list_by::<Project>("space_id", &space_id)
+                .list::<Project>()
                 .map_err(|e| e.to_string())?
                 .into_iter()
-                .find(|project| !project.archived)
+                .find(|project| project.belongs_to(&space) && !project.archived)
                 .map(|project| project.id)
         } else {
             None

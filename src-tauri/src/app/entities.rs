@@ -16,7 +16,50 @@ fn put<E: Entity>(store: &Store, value: Value) -> Result<()> {
 }
 
 /// Saves a configuration entity coming from the UI. Catalog entities are engine-owned.
-pub fn save_entity(store: &Store, kind: &str, value: Value) -> Result<()> {
+pub fn save_entity(store: &Store, kind: &str, mut value: Value) -> Result<()> {
+    let mut promoted = Vec::new();
+    let mut cleared = Vec::new();
+    if kind == "space" {
+        let space: Space =
+            serde_json::from_value(value.clone()).map_err(|e| format!("invalid space: {e}"))?;
+        let previous = store.get::<Space>(&space.id).map_err(|e| e.to_string())?;
+        if space.use_global_projects && !previous.as_ref().is_some_and(|s| s.use_global_projects) {
+            for mut project in store.list::<Project>().map_err(|e| e.to_string())? {
+                if project.space_id == space.id && !project.global {
+                    project.global = true;
+                    promoted.push(project);
+                }
+            }
+        } else if !space.use_global_projects
+            && previous.as_ref().is_some_and(|s| s.use_global_projects)
+        {
+            for mut source in store
+                .list_by::<Source>("space_id", &space.id)
+                .map_err(|e| e.to_string())?
+            {
+                if matches!(
+                    source.project_scope,
+                    crate::domain::ProjectScope::Selected { .. }
+                ) {
+                    source.project_scope = crate::domain::ProjectScope::None;
+                    cleared.push(source);
+                }
+            }
+        }
+        value = serde_json::to_value(space).map_err(|e| e.to_string())?;
+    } else if kind == "project" {
+        let mut project: Project =
+            serde_json::from_value(value.clone()).map_err(|e| format!("invalid project: {e}"))?;
+        let existing = store
+            .get::<Project>(&project.id)
+            .map_err(|e| e.to_string())?;
+        let origin = store
+            .get::<Space>(&project.space_id)
+            .map_err(|e| e.to_string())?;
+        project.global |= existing.as_ref().is_some_and(|p| p.global)
+            || origin.as_ref().is_some_and(|s| s.use_global_projects);
+        value = serde_json::to_value(project).map_err(|e| e.to_string())?;
+    }
     if kind == "device" {
         let device: Device = serde_json::from_value(value.clone())
             .map_err(|error| format!("invalid device: {error}"))?;
@@ -31,9 +74,24 @@ pub fn save_entity(store: &Store, kind: &str, value: Value) -> Result<()> {
             return Err("Use save_device_safe_copy_rules to set device safe-copy rules".into());
         }
     }
-    validate_save(store, kind, &value)?;
+    validate_save(store, kind, &value, &promoted, &cleared)?;
     match EntityKind::parse(kind).ok_or_else(|| format!("unknown kind {kind}"))? {
-        EntityKind::Space => put::<Space>(store, value),
+        EntityKind::Space => {
+            let mut documents = vec![(EntityKind::Space, value)];
+            for project in promoted {
+                documents.push((
+                    EntityKind::Project,
+                    serde_json::to_value(project).map_err(|e| e.to_string())?,
+                ));
+            }
+            for source in cleared {
+                documents.push((
+                    EntityKind::Source,
+                    serde_json::to_value(source).map_err(|e| e.to_string())?,
+                ));
+            }
+            store.put_batch(&documents).map_err(|e| e.to_string())
+        }
         EntityKind::Project => put::<Project>(store, value),
         EntityKind::Device => put::<Device>(store, value),
         EntityKind::DeviceMapping => put::<DeviceMapping>(store, value),
@@ -47,13 +105,29 @@ pub fn save_entity(store: &Store, kind: &str, value: Value) -> Result<()> {
     }
 }
 
-fn validate_save(store: &Store, kind: &str, value: &Value) -> Result<()> {
+fn validate_save(
+    store: &Store,
+    kind: &str,
+    value: &Value,
+    promoted: &[Project],
+    cleared: &[Source],
+) -> Result<()> {
     let err = |e: crate::store::StoreError| e.to_string();
     let mut spaces = store.list::<Space>().map_err(err)?;
     let mut projects = store.list::<Project>().map_err(err)?;
     let mut sources = store.list::<Source>().map_err(err)?;
     let mut destinations = store.list::<Destination>().map_err(err)?;
     let mut flows = store.list::<Flow>().map_err(err)?;
+    for project in promoted {
+        if let Some(existing) = projects.iter_mut().find(|p| p.id == project.id) {
+            *existing = project.clone();
+        }
+    }
+    for source in cleared {
+        if let Some(existing) = sources.iter_mut().find(|s| s.id == source.id) {
+            *existing = source.clone();
+        }
+    }
     fn replace<E: Entity>(entities: &mut Vec<E>, value: &Value) -> Result<()> {
         let entity: E = serde_json::from_value(value.clone())
             .map_err(|e| format!("invalid {}: {e}", E::KIND.as_str()))?;
@@ -103,31 +177,43 @@ fn validate_save(store: &Store, kind: &str, value: &Value) -> Result<()> {
         "flow" => replace(&mut flows, value)?,
         _ => return Ok(()),
     }
-    // Only revalidate the changed entity's space, so unrelated synced configuration
-    // errors do not prevent repairing another space.
+    // Shared project changes also revalidate every global-mode space.
     let space_id = if kind == "space" {
         value.get("id")
     } else {
         value.get("space_id")
     }
     .and_then(Value::as_str);
-    let Some(space) = spaces.iter().find(|s| Some(s.id.as_str()) == space_id) else {
-        return Ok(());
-    };
-    let own_projects: Vec<Project> = projects
-        .into_iter()
-        .filter(|p| p.space_id == space.id)
-        .collect();
-    crate::domain::validate_project_ranges(&own_projects, space.allow_project_overlap)?;
-    for source in sources.iter().filter(|s| s.space_id == space.id) {
-        source.validate_projects(&own_projects)?;
-    }
-    for flow in flows.iter().filter(|f| f.space_id == space.id) {
-        if let (Some(source), Some(destination)) = (
-            sources.iter().find(|s| s.id == flow.source_id),
-            destinations.iter().find(|d| d.id == flow.destination_id),
-        ) {
-            crate::plan::validate_source_destination(source, destination, space, &own_projects)?;
+    let global_change = !promoted.is_empty()
+        || (kind == "project" && value.get("global").and_then(Value::as_bool) == Some(true));
+    for space in spaces.iter().filter(|space| {
+        (Some(space.id.as_str()) == space_id && !(kind == "project" && global_change))
+            || (global_change && space.use_global_projects)
+    }) {
+        let own_projects: Vec<Project> = projects
+            .iter()
+            .filter(|p| p.belongs_to(space))
+            .cloned()
+            .collect();
+        crate::domain::validate_project_ranges(&own_projects, space.allow_project_overlap)?;
+        for source in sources.iter().filter(|s| s.space_id == space.id) {
+            source.validate_projects(space, &own_projects)?;
+        }
+        for flow in flows.iter().filter(|f| f.space_id == space.id) {
+            if cleared.iter().any(|s| s.id == flow.source_id) {
+                continue;
+            }
+            if let (Some(source), Some(destination)) = (
+                sources.iter().find(|s| s.id == flow.source_id),
+                destinations.iter().find(|d| d.id == flow.destination_id),
+            ) {
+                crate::plan::validate_source_destination(
+                    source,
+                    destination,
+                    space,
+                    &own_projects,
+                )?;
+            }
         }
     }
     Ok(())
@@ -184,6 +270,7 @@ pub fn delete_entity(store: &Store, kind: &str, id: &str) -> Result<()> {
                     .list_by::<Project>("space_id", id)
                     .map_err(err)?
                     .into_iter()
+                    .filter(|e| !e.global)
                     .map(|e| e.id)
                     .collect(),
                 EntityKind::Project,

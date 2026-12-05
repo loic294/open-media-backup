@@ -376,6 +376,30 @@ describe("source media browser components", () => {
     expect(badge.classList.contains("badge-outline")).toBe(false);
   });
 
+  it("shows project tags and append targets from the shared global list", async () => {
+    const space = store.snapshot!.spaces[0];
+    space.use_global_projects = true;
+    store.snapshot!.projects[0] = {
+      ...store.snapshot!.projects[0],
+      global: true,
+      space_id: "other",
+    };
+    vi.spyOn(store.backend, "listWorkspaceFiles").mockImplementation(async (req) =>
+      req.category === "to_transfer" ? page([file("shared.jpg", 0)]) : page([]),
+    );
+    const element = await browser();
+    expect(element.querySelector(".badge")?.textContent).toContain("Trip");
+    const select = element.querySelector<HTMLSelectElement>(
+      'select[aria-label="Project for selected capture range"]',
+    )!;
+    expect([...select.options].map((option) => option.value)).toContain(store.snapshot!.projects[0].id);
+    space.use_global_projects = false;
+    store.dispatchEvent(new Event("change"));
+    await element.updateComplete;
+    expect(element.querySelector(".badge")).toBeNull();
+    expect([...select.options].map((option) => option.value)).not.toContain(store.snapshot!.projects[0].id);
+  });
+
   it.each([
     ["#abcdef", "#000000"],
     ["#ffff00", "#000000"],

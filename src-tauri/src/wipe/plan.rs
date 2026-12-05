@@ -53,7 +53,7 @@ pub fn assess(
         .ok_or("device not found")?;
     if project
         .as_ref()
-        .is_some_and(|project| project.space_id != space.id)
+        .is_some_and(|project| !project.belongs_to(&space))
     {
         return Err("source and project belong to different spaces".into());
     }
