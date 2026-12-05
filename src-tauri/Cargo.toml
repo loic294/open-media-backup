@@ -3,6 +3,7 @@ name = "open-media-backup"
 version = "0.1.0"
 description = "Track and verify media backups from memory cards to final storage"
 edition = "2021"
+license = "CC-BY-NC-4.0"
 
 [workspace]
 members = ["crates/omb-hash", "crates/omb-hash-server"]

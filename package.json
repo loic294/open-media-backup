@@ -19,7 +19,7 @@
     "tauri:demo": "tauri dev --config src-tauri/tauri.demo.conf.json"
   },
   "author": "Loïc",
-  "license": "MIT",
+  "license": "CC-BY-NC-4.0",
   "type": "module",
   "dependencies": {
     "@tauri-apps/api": "^2.12.1",

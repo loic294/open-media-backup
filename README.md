@@ -457,4 +457,4 @@ Run the release automation regression tests with `node --test .github/scripts/re
 
 ## License
 
-MIT
+[CC BY-NC 4.0](https://github.com/loic294/open-expense-splitter/blob/main/LICENSE) — Free for personal use. Commercial use requires explicit written permission from the author.
