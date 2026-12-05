@@ -4,7 +4,7 @@ import { customElement, state } from "lit/decorators.js";
 import type { DirectorySummary, FileCategory, FileDirectory, FileEntry } from "../../api/types";
 import { flowStatus, isRunnable, projectTotals } from "../../state/derived";
 import type { DialogRequest } from "../../state/dialogs";
-import { flowLabel, spaceFlows } from "../../state/selectors";
+import { flowLabel, spaceDestinations, spaceFlows, spaceSources } from "../../state/selectors";
 import { debounce } from "../../utils/debounce";
 import {
   appendExcludeRule,
@@ -14,6 +14,7 @@ import {
 import { formatBytes, formatCount } from "../../utils/format";
 import { childDirectories, directoryKey } from "../../utils/transfer-tree";
 import { DialogBase } from "./dialog-base";
+import { filterDestinations, filterSources } from "../workspace/device-filter";
 import { ref } from "lit/directives/ref.js";
 import "../ui/omb-thumbnail";
 
@@ -61,13 +62,14 @@ export class OmbPreviewDialog extends DialogBase<Extract<DialogRequest, { type: 
 
   override connectedCallback(): void {
     super.connectedCallback();
-    const { snapshot, space, status } = this.store;
-    const flows = snapshot && space ? spaceFlows(snapshot, space.id) : [];
+    const { status } = this.store;
+    const flows = this.#previewFlows();
     const runnable = flows.find((f) => {
       const fs = flowStatus(status, f.id);
       return fs && isRunnable(fs);
     });
-    this.flowId = this.request.flowId ?? runnable?.id ?? flows[0]?.id ?? null;
+    this.flowId =
+      flows.find((flow) => flow.id === this.request.flowId)?.id ?? runnable?.id ?? flows[0]?.id ?? null;
     this.category = this.request.category ?? "to_transfer";
     this.#contextKey = this.#workspaceSignature();
     this.store.addEventListener("change", this.#onStoreChange);
@@ -221,15 +223,31 @@ export class OmbPreviewDialog extends DialogBase<Extract<DialogRequest, { type: 
       devices: snapshot?.devices,
       flows: snapshot?.flows,
       mappings: snapshot?.mappings,
+      mountedFlows: this.#previewFlows().map((flow) => flow.id),
     });
+  }
+
+  #previewFlows() {
+    const { snapshot, space, status } = this.store;
+    if (!snapshot || !space) return [];
+    const sources = new Set(
+      filterSources(spaceSources(snapshot, space.id), status, { kind: "mounted" }).map((source) => source.id),
+    );
+    const destinations = new Set(
+      filterDestinations(spaceDestinations(snapshot, space.id), status, { kind: "mounted" }).map(
+        (destination) => destination.id,
+      ),
+    );
+    return spaceFlows(snapshot, space.id).filter(
+      (flow) => sources.has(flow.source_id) && destinations.has(flow.destination_id),
+    );
   }
 
   #onStoreChange = () => {
     const key = this.#workspaceSignature();
     if (key === this.#contextKey) return;
     this.#contextKey = key;
-    const flows =
-      this.store.snapshot && this.store.space ? spaceFlows(this.store.snapshot, this.store.space.id) : [];
+    const flows = this.#previewFlows();
     this.flowId = flows.find((f) => f.id === this.flowId)?.id ?? flows[0]?.id ?? null;
     this.#set({});
   };
@@ -431,7 +449,8 @@ export class OmbPreviewDialog extends DialogBase<Extract<DialogRequest, { type: 
   override render() {
     const { snapshot, space } = this.store;
     if (!snapshot || !space) return nothing;
-    const flows = spaceFlows(snapshot, space.id);
+    const allFlows = spaceFlows(snapshot, space.id);
+    const flows = this.#previewFlows();
     const fs = this.flowId ? flowStatus(this.store.status, this.flowId) : undefined;
     const selectedFlow = flows.find((f) => f.id === this.flowId);
     const selectedDestination = snapshot.destinations.find((d) => d.id === selectedFlow?.destination_id);
@@ -447,8 +466,11 @@ export class OmbPreviewDialog extends DialogBase<Extract<DialogRequest, { type: 
         <div class="flex flex-wrap items-center gap-3">
           <select
             class="select select-sm w-72"
+            aria-label="Transfer devices"
+            ?disabled=${!flows.length}
             @change=${(e: Event) => this.#set({ flowId: (e.target as HTMLSelectElement).value })}
           >
+            ${!flows.length ? html`<option value="">No mounted transfer devices</option>` : nothing}
             ${flows.map((f) => html`<option value=${f.id} ?selected=${f.id === this.flowId}>${flowLabel(snapshot, f)}</option>`)}
           </select>
           <div role="tablist" class="tabs tabs-box tabs-sm">
@@ -513,7 +535,7 @@ export class OmbPreviewDialog extends DialogBase<Extract<DialogRequest, { type: 
               </div>`
             : nothing
         }
-        ${!flows.length ? html`<p class="text-center py-10 text-base-content/60">Connect a source to a destination to preview files.</p>` : nothing}
+        ${!flows.length ? html`<p class="text-center py-10 text-base-content/60">${allFlows.length ? "Mount the source and destination devices to preview files." : "Connect a source to a destination to preview files."}</p>` : nothing}
         ${this.total === 0 && !this.loading && !this.error && flows.length ? html`<p class="text-center py-10 text-base-content/60">No files here.</p>` : this.#grid()}
         ${this.loading ? html`<div class="grid place-items-center py-4"><span class="loading loading-spinner"></span></div>` : nothing}
         ${
@@ -545,7 +567,7 @@ export class OmbPreviewDialog extends DialogBase<Extract<DialogRequest, { type: 
       </button>
       <button
         class="btn btn-primary"
-        ?disabled=${!projectTotals(this.store.status, flows, snapshot.destinations).runnable}
+        ?disabled=${!projectTotals(this.store.status, allFlows, snapshot.destinations).runnable}
         @click=${() => (this.store.runAll(), this.dismiss())}
       >
         <omb-icon name="play"></omb-icon>Run all transfers

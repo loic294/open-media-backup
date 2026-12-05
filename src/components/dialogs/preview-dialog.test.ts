@@ -41,8 +41,9 @@ function listing(files: FileEntry[], req: WorkspaceFilesRequest, isApp = false):
 
 describe("transfer folder preview", () => {
   beforeEach(async () => {
-    store.snapshot = await createMockBackend().getSnapshot();
-    store.status = null;
+    const backend = createMockBackend();
+    store.snapshot = await backend.getSnapshot();
+    store.status = await backend.getWorkspaceStatus(store.context!);
     store.dialogs = [];
     vi.spyOn(store, "toast").mockImplementation(() => {});
   });
@@ -50,6 +51,7 @@ describe("transfer folder preview", () => {
   afterEach(() => {
     document.body.replaceChildren();
     store.dialogs = [];
+    store.status = null;
     vi.restoreAllMocks();
   });
 
@@ -67,6 +69,72 @@ describe("transfer folder preview", () => {
     summary!.click();
     await element.updateComplete;
   }
+
+  it("lists only mounted source/destination pairs, retains apps, and ignores an offline requested flow", async () => {
+    store.status!.sources.find((source) => source.source_id === "s2")!.available = false;
+    store.status!.destinations.find((destination) => destination.destination_id === "d2")!.available = false;
+    const list = vi
+      .spyOn(store, "listWorkspaceFiles")
+      .mockImplementation(async (req) => listing([file("A.JPG")], req));
+    const element = new OmbPreviewDialog();
+    element.request = { type: "preview", flowId: "f4" };
+    document.body.append(element);
+    await until(() => !!element.querySelector('ul[aria-label="Transfer folder structure"] summary'));
+    const select = element.querySelector<HTMLSelectElement>('[aria-label="Transfer devices"]')!;
+    expect([...select.options].map((option) => option.value)).toEqual(["f1", "f5", "f7"]);
+    expect(select.value).not.toBe("f4");
+    expect(list.mock.calls[0][0].flowId).toBe(select.value);
+  });
+
+  it("switches away from disconnected devices, clears stale files, and resumes after remounting", async () => {
+    const list = vi
+      .spyOn(store, "listWorkspaceFiles")
+      .mockImplementation(async (req) => listing([file("A.JPG", `${req.flowId}/A.JPG`)], req));
+    const element = await preview();
+    const select = element.querySelector<HTMLSelectElement>('[aria-label="Transfer devices"]')!;
+    expect(select.value).toBe("f1");
+    expect(element.querySelector('summary[title="f1"]')).not.toBeNull();
+    store.status!.destinations.find((destination) => destination.destination_id === "d1")!.available = false;
+    store.dispatchEvent(new Event("change"));
+    await until(() => !!element.querySelector('summary[title="f2"]'));
+    expect(select.value).toBe("f2");
+    expect(element.querySelector('summary[title="f1"]')).toBeNull();
+    expect([...select.options].map((option) => option.value)).not.toContain("f1");
+
+    store.status!.sources.find((source) => source.source_id === "s1")!.available = false;
+    store.dispatchEvent(new Event("change"));
+    await until(() => !!element.querySelector('summary[title="f4"]'));
+    expect(select.value).toBe("f4");
+    for (const source of store.status!.sources) source.available = false;
+    store.dispatchEvent(new Event("change"));
+    await element.updateComplete;
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe("");
+    expect(element.textContent).toContain("Mount the source and destination devices");
+    expect(element.querySelector('[aria-label="Transfer folder structure"] summary')).toBeNull();
+    const calls = list.mock.calls.length;
+
+    store.status!.sources.find((source) => source.source_id === "s1")!.available = true;
+    store.dispatchEvent(new Event("change"));
+    await until(() => !!element.querySelector('summary[title="f2"]'));
+    expect(select.disabled).toBe(false);
+    expect(select.value).toBe("f2");
+    expect(list.mock.calls.length).toBe(calls + 1);
+  });
+
+  it("does not load files until mount status is known", async () => {
+    store.status = null;
+    const list = vi
+      .spyOn(store, "listWorkspaceFiles")
+      .mockImplementation(async (req) => listing([file("A.JPG")], req));
+    const element = new OmbPreviewDialog();
+    element.request = { type: "preview", flowId: "f1" };
+    document.body.append(element);
+    await element.updateComplete;
+    await element.querySelector("omb-modal")!.updateComplete;
+    expect(element.querySelector<HTMLSelectElement>('[aria-label="Transfer devices"]')!.disabled).toBe(true);
+    expect(list).not.toHaveBeenCalled();
+  });
 
   it("defaults to a complete destination tree and paginates within expanded folders", async () => {
     const files = Array.from({ length: 130 }, (_, index) =>
