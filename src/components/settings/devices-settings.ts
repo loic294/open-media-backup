@@ -33,6 +33,7 @@ export class OmbDevicesSettings extends OmbElement {
     const snapshot = this.store.snapshot;
     if (!snapshot) return nothing;
     const devices = [...snapshot.devices].sort((a, b) => a.name.localeCompare(b.name));
+    const mountedDeviceIds = new Set(this.store.volumes.map((volume) => volume.device_id));
     return html`
       <section class="flex flex-col gap-4">
         <label class="flex items-start gap-3 cursor-pointer rounded-box border border-base-300 p-3">
@@ -78,7 +79,14 @@ export class OmbDevicesSettings extends OmbElement {
                   return html`<li class="list-row border-b border-base-300" data-device-id=${d.id}>
                     <omb-icon name=${DEVICE_ICON[d.kind]}></omb-icon>
                     <div class="min-w-0">
-                      <div class="font-semibold break-words">${d.name}</div>
+                      <div class="flex flex-wrap sm:flex-row items-center gap-2">
+                        <span class="font-semibold break-words">${d.name}</span>
+                        ${
+                          mountedDeviceIds.has(d.id)
+                            ? html`<span class="badge badge-sm">Mounted</span>`
+                            : nothing
+                        }
+                      </div>
                       <div class="text-sm text-base-content/60">${DEVICE_KIND_LABEL[d.kind]} / ${d.role}</div>
                       <div class="text-xs font-mono break-all">
                         ${mapping?.root_path ?? "Not located on this computer"}
