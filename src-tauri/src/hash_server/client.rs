@@ -2,7 +2,7 @@ use super::{Browse, HashRequest, HashResponse, Hello, Listing, Root};
 use crate::store::HashServer;
 use std::{
     collections::HashMap,
-    sync::{Arc, OnceLock, Weak},
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -10,27 +10,54 @@ const BUSY_RETRIES: u32 = 6;
 const BUSY_RETRY_DELAY: Duration = Duration::from_millis(250);
 const MAX_BUSY_RETRY_DELAY: Duration = Duration::from_secs(4);
 const REQUEST_SPACING: Duration = Duration::from_millis(100);
+const LOCAL_FALLBACK_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 
 struct RequestQueue {
     next_request: Instant,
     busy_delay: Duration,
+    retry_remote_at: Option<Instant>,
+}
+
+impl RequestQueue {
+    fn remote_ready(&mut self, now: Instant) -> bool {
+        if let Some(retry_at) = self.retry_remote_at {
+            if now < retry_at {
+                return false;
+            }
+            self.retry_remote_at = None;
+            self.busy_delay = BUSY_RETRY_DELAY;
+        }
+        true
+    }
+
+    fn defer_remote(&mut self, now: Instant) {
+        self.retry_remote_at = Some(now + LOCAL_FALLBACK_COOLDOWN);
+    }
 }
 
 fn request_queue(address: &str) -> Arc<tokio::sync::Mutex<RequestQueue>> {
     static QUEUES: OnceLock<
-        parking_lot::Mutex<HashMap<String, Weak<tokio::sync::Mutex<RequestQueue>>>>,
+        parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<RequestQueue>>>>,
     > = OnceLock::new();
     let mut queues = QUEUES.get_or_init(Default::default).lock();
-    queues.retain(|_, queue| queue.strong_count() > 0);
+    // Keep active cooldowns even when all jobs release their clients.
+    queues.retain(|_, queue| {
+        Arc::strong_count(queue) > 1
+            || queue
+                .try_lock()
+                .map(|mut state| !state.remote_ready(Instant::now()))
+                .unwrap_or(true)
+    });
     let key = address.to_ascii_lowercase();
-    if let Some(queue) = queues.get(&key).and_then(Weak::upgrade) {
-        return queue;
+    if let Some(queue) = queues.get(&key) {
+        return queue.clone();
     }
     let queue = Arc::new(tokio::sync::Mutex::new(RequestQueue {
         next_request: Instant::now(),
         busy_delay: BUSY_RETRY_DELAY,
+        retry_remote_at: None,
     }));
-    queues.insert(key, Arc::downgrade(&queue));
+    queues.insert(key, queue.clone());
     queue
 }
 
@@ -99,6 +126,10 @@ impl Client {
         request: reqwest::RequestBuilder,
     ) -> Result<T, (Option<reqwest::StatusCode>, String)> {
         let mut queue = self.queue.lock().await;
+        if !queue.remote_ready(Instant::now()) {
+            let status = reqwest::StatusCode::TOO_MANY_REQUESTS;
+            return Err((Some(status), format!("hash server returned HTTP {status}")));
+        }
         let mut attempt = 0;
         let response = loop {
             tokio::time::sleep(queue.next_request.saturating_duration_since(Instant::now())).await;
@@ -126,6 +157,7 @@ impl Client {
                     attempt += 1;
                     continue;
                 }
+                queue.defer_remote(Instant::now());
             } else {
                 queue.busy_delay = BUSY_RETRY_DELAY;
             }
@@ -223,5 +255,86 @@ impl Client {
                 .timeout(Duration::from_secs(30 + (size / (1024 * 1024)).min(21_600))),
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{domain::HashAlgo, testing::HttpServer};
+    use axum::{routing::post, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn local_fallback_ends_at_five_minutes_and_resets_busy_backoff() {
+        let now = Instant::now();
+        let mut queue = RequestQueue {
+            next_request: now,
+            busy_delay: MAX_BUSY_RETRY_DELAY,
+            retry_remote_at: None,
+        };
+        queue.defer_remote(now);
+        assert!(!queue.remote_ready(now));
+        assert!(!queue.remote_ready(now + Duration::from_millis(299_999)));
+        assert!(queue.remote_ready(now + Duration::from_secs(300)));
+        assert_eq!(queue.busy_delay, BUSY_RETRY_DELAY);
+        queue.defer_remote(now + Duration::from_secs(300));
+        assert!(!queue.remote_ready(now + Duration::from_secs(599)));
+        assert!(queue.remote_ready(now + Duration::from_secs(600)));
+    }
+
+    #[test]
+    fn recreated_clients_stay_local_until_cooldown_expires_then_resume_remote_hashes() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        let server = HttpServer::start(Router::new().route(
+            "/v1/hash",
+            post(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                async {
+                    Json(HashResponse {
+                        hash: "0".repeat(64),
+                        size: 5,
+                        modified: None,
+                    })
+                }
+            }),
+        ));
+        let config = HashServer {
+            address: server.address.clone(),
+            token: "token".into(),
+            ..Default::default()
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = Client::new(&config).unwrap();
+        let original_queue = Arc::downgrade(&client.queue);
+        runtime.block_on(async {
+            client.queue.lock().await.defer_remote(Instant::now());
+        });
+        drop(client);
+        let client = Client::new(&config).unwrap();
+        assert!(Arc::ptr_eq(
+            &original_queue.upgrade().unwrap(),
+            &client.queue
+        ));
+        let request = HashRequest {
+            root: "a".repeat(64),
+            rel_path: "image.jpg".into(),
+            algo: HashAlgo::Blake3,
+        };
+        runtime.block_on(async {
+            assert!(client.hash(&request, 5).await.unwrap_err().contains("429"));
+            assert_eq!(requests.load(Ordering::SeqCst), 0);
+            // Advance the cooldown deadline without a five-minute wall-clock wait.
+            client.queue.lock().await.retry_remote_at = Some(Instant::now());
+            for _ in 0..2 {
+                assert_eq!(client.hash(&request, 5).await.unwrap().hash, "0".repeat(64));
+            }
+            assert!(client.queue.lock().await.retry_remote_at.is_none());
+        });
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
     }
 }

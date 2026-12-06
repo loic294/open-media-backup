@@ -234,7 +234,11 @@ additional requests return HTTP 429. The desktop queues requests to the same
 server across jobs, spacing request starts by at least 100 ms. Busy responses
 trigger a shared exponential cooldown (250 ms up to 4 seconds), respecting
 `Retry-After` values up to 60 seconds. Only after six retries still return 429
-does that check fall back to a local re-read with a warning. Pause and cancel
+does that check fall back to a local re-read with a warning. Checks stay local
+for five minutes after that rate-limit fallback, sharing the cooldown across
+jobs even if clients are recreated. The next check after five minutes retries
+the server and resumes remote hashing if it succeeds; repeated 429s start
+another five-minute local fallback period. Pause and cancel
 remain available while queued or waiting to retry; other failures retain their
 existing local fallback.
 

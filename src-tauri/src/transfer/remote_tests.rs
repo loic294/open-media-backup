@@ -200,7 +200,11 @@ fn rate_limited_hash_checks_back_off_before_recovering_or_falling_back() {
             post(move || {
                 let mut requests = counter.lock();
                 requests.push(std::time::Instant::now());
-                let busy = persistent || requests.len() <= 2;
+                let busy = if persistent {
+                    requests.len() <= 7
+                } else {
+                    requests.len() <= 2
+                };
                 let digest = digest.clone();
                 async move {
                     if busy {
@@ -225,17 +229,35 @@ fn rate_limited_hash_checks_back_off_before_recovering_or_falling_back() {
             hasher.hash(&file, HashAlgo::Blake3, &h, |_, _| {}).unwrap(),
             expected
         );
-        let requests = requests.lock();
-        assert_eq!(requests.len(), if persistent { 7 } else { 3 });
-        for (pair, seconds) in requests.windows(2).zip([1, 1, 1, 2, 4, 4]) {
+        let recorded = requests.lock();
+        assert_eq!(recorded.len(), if persistent { 7 } else { 3 });
+        for (pair, seconds) in recorded.windows(2).zip([1, 1, 1, 2, 4, 4]) {
             assert!(pair[1].duration_since(pair[0]) >= Duration::from_secs(seconds));
         }
+        drop(recorded);
         let job = h.snapshot();
         let metrics = job.analysis.unwrap().metrics;
         if persistent {
             assert_eq!(job.warnings.len(), 1);
             assert!(job.warnings[0].contains("429"));
             assert_eq!(metrics.destination_check_bytes, 5);
+            assert_eq!(metrics.remote_check_bytes, 0);
+            let another_hasher = remote(&fx, &server, "a".repeat(64));
+            assert_eq!(
+                another_hasher
+                    .hash(&file, HashAlgo::Blake3, &h, |_, _| {})
+                    .unwrap(),
+                expected
+            );
+            assert_eq!(
+                requests.lock().len(),
+                7,
+                "checks during the five-minute cooldown must stay local"
+            );
+            let job = h.snapshot();
+            assert_eq!(job.warnings.len(), 1);
+            let metrics = job.analysis.unwrap().metrics;
+            assert_eq!(metrics.destination_check_bytes, 10);
             assert_eq!(metrics.remote_check_bytes, 0);
         } else {
             assert!(job.warnings.is_empty());
