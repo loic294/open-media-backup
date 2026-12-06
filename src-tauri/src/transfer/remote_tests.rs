@@ -186,6 +186,66 @@ fn unreachable_server_and_missing_remote_file_fall_back_with_warning() {
 }
 
 #[test]
+fn rate_limited_hash_checks_back_off_before_recovering_or_falling_back() {
+    for persistent in [false, true] {
+        let fx = Fixture::new();
+        let file = fx.nas_dir.path().join("test");
+        std::fs::write(&file, b"photo").unwrap();
+        let expected = crate::hashing::hash_file(&file, HashAlgo::Blake3, |_| true).unwrap();
+        let digest = expected.clone();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let counter = requests.clone();
+        let server = Server::start(Router::new().route(
+            "/v1/hash",
+            post(move || {
+                let mut requests = counter.lock();
+                requests.push(std::time::Instant::now());
+                let busy = persistent || requests.len() <= 2;
+                let digest = digest.clone();
+                async move {
+                    if busy {
+                        return (
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            [(axum::http::header::RETRY_AFTER, "1")],
+                        )
+                            .into_response();
+                    }
+                    Json(HashResponse {
+                        hash: digest,
+                        size: 5,
+                        modified: None,
+                    })
+                    .into_response()
+                }
+            }),
+        ));
+        let hasher = remote(&fx, &server, "a".repeat(64));
+        let h = handle(&fx, JobKind::Check);
+        assert_eq!(
+            hasher.hash(&file, HashAlgo::Blake3, &h, |_, _| {}).unwrap(),
+            expected
+        );
+        let requests = requests.lock();
+        assert_eq!(requests.len(), if persistent { 7 } else { 3 });
+        for (pair, seconds) in requests.windows(2).zip([1, 1, 1, 2, 4, 4]) {
+            assert!(pair[1].duration_since(pair[0]) >= Duration::from_secs(seconds));
+        }
+        let job = h.snapshot();
+        let metrics = job.analysis.unwrap().metrics;
+        if persistent {
+            assert_eq!(job.warnings.len(), 1);
+            assert!(job.warnings[0].contains("429"));
+            assert_eq!(metrics.destination_check_bytes, 5);
+            assert_eq!(metrics.remote_check_bytes, 0);
+        } else {
+            assert!(job.warnings.is_empty());
+            assert_eq!(metrics.destination_check_bytes, 0);
+            assert_eq!(metrics.remote_check_bytes, 5);
+        }
+    }
+}
+
+#[test]
 fn size_mismatch_and_invalid_digest_never_pass_without_local_reread() {
     for response in [
         HashResponse {
@@ -299,6 +359,49 @@ fn cancellation_drops_pending_http_request_and_never_records_verified_bytes() {
     let job = h.snapshot();
     assert!(job.warnings.is_empty());
     assert_eq!(job.analysis.unwrap().metrics.remote_check_bytes, 0);
+}
+
+#[test]
+fn cancellation_during_busy_cooldown_does_not_fall_back_to_local_hashing() {
+    let (send, receive) = std::sync::mpsc::channel();
+    let server = Server::start(Router::new().route(
+        "/v1/hash",
+        post(move || {
+            send.send(()).unwrap();
+            async {
+                (
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    [(axum::http::header::RETRY_AFTER, "60")],
+                )
+            }
+        }),
+    ));
+    let fx = Fixture::new();
+    let file = fx.nas_dir.path().join("test");
+    std::fs::write(&file, b"photo").unwrap();
+    let hasher = remote(&fx, &server, "a".repeat(64));
+    let h = Arc::new(handle(&fx, JobKind::Check));
+    let worker = h.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    let thread = thread::spawn(move || {
+        let result = hasher.hash(&file, HashAlgo::Blake3, &worker, |_, _| {});
+        done.send(()).unwrap();
+        result
+    });
+    receive.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(finished.recv_timeout(Duration::from_millis(200)).is_err());
+    h.cancel();
+    finished.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(thread.join().unwrap(), Err(CopyError::Cancelled)));
+    assert!(
+        receive.try_recv().is_err(),
+        "cancelled requests must not retry"
+    );
+    let job = h.snapshot();
+    assert!(job.warnings.is_empty());
+    let metrics = job.analysis.unwrap().metrics;
+    assert_eq!(metrics.destination_check_bytes, 0);
+    assert_eq!(metrics.remote_check_bytes, 0);
 }
 
 #[test]

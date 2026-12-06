@@ -230,7 +230,13 @@ it never counts an unsuccessful request as verification. Speed Analysis separate
 destination network re-reads from NAS-side hashed bytes and request time. Pause
 holds desktop progress; cancel drops pending requests, and server workers check a
 cancellation flag between chunks. Up to two server operations run concurrently;
-additional requests return HTTP 429 and desktop checks safely fall back.
+additional requests return HTTP 429. The desktop queues requests to the same
+server across jobs, spacing request starts by at least 100 ms. Busy responses
+trigger a shared exponential cooldown (250 ms up to 4 seconds), respecting
+`Retry-After` values up to 60 seconds. Only after six retries still return 429
+does that check fall back to a local re-read with a warning. Pause and cancel
+remain available while queued or waiting to retry; other failures retain their
+existing local fallback.
 
 Configuration:
 

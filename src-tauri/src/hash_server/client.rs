@@ -1,9 +1,57 @@
 use super::{Browse, HashRequest, HashResponse, Hello, Listing, Root};
 use crate::store::HashServer;
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock, Weak},
+    time::{Duration, Instant},
+};
 
-const BUSY_RETRIES: u32 = 40;
+const BUSY_RETRIES: u32 = 6;
 const BUSY_RETRY_DELAY: Duration = Duration::from_millis(250);
+const MAX_BUSY_RETRY_DELAY: Duration = Duration::from_secs(4);
+const REQUEST_SPACING: Duration = Duration::from_millis(100);
+
+struct RequestQueue {
+    next_request: Instant,
+    busy_delay: Duration,
+}
+
+fn request_queue(address: &str) -> Arc<tokio::sync::Mutex<RequestQueue>> {
+    static QUEUES: OnceLock<
+        parking_lot::Mutex<HashMap<String, Weak<tokio::sync::Mutex<RequestQueue>>>>,
+    > = OnceLock::new();
+    let mut queues = QUEUES.get_or_init(Default::default).lock();
+    queues.retain(|_, queue| queue.strong_count() > 0);
+    let key = address.to_ascii_lowercase();
+    if let Some(queue) = queues.get(&key).and_then(Weak::upgrade) {
+        return queue;
+    }
+    let queue = Arc::new(tokio::sync::Mutex::new(RequestQueue {
+        next_request: Instant::now(),
+        busy_delay: BUSY_RETRY_DELAY,
+    }));
+    queues.insert(key, Arc::downgrade(&queue));
+    queue
+}
+
+fn retry_after(response: &reqwest::Response) -> Option<Duration> {
+    let value = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?;
+    let delay = value
+        .parse::<u64>()
+        .map(Duration::from_secs)
+        .ok()
+        .or_else(|| {
+            let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+            (date.with_timezone(&chrono::Utc) - chrono::Utc::now())
+                .to_std()
+                .ok()
+        })?;
+    Some(delay.min(Duration::from_secs(60)))
+}
 
 #[derive(Debug)]
 pub enum ListError {
@@ -16,6 +64,7 @@ pub struct Client {
     client: reqwest::Client,
     address: String,
     token: String,
+    queue: Arc<tokio::sync::Mutex<RequestQueue>>,
 }
 
 impl Client {
@@ -29,6 +78,7 @@ impl Client {
             client,
             address: server.address.clone(),
             token: server.token.clone(),
+            queue: request_queue(&server.address),
         })
     }
 
@@ -43,16 +93,19 @@ impl Client {
         self.send_status(request).await.map_err(|(_, error)| error)
     }
 
-    /// Retries briefly while the server's bounded worker pool is busy (HTTP 429).
+    /// Share pacing and busy backoff across jobs, including separately created clients.
     async fn send_status<T: serde::de::DeserializeOwned>(
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<T, (Option<reqwest::StatusCode>, String)> {
+        let mut queue = self.queue.lock().await;
         let mut attempt = 0;
         let response = loop {
+            tokio::time::sleep(queue.next_request.saturating_duration_since(Instant::now())).await;
             let pending = request
                 .try_clone()
                 .ok_or((None, "hash server request failed".to_string()))?;
+            queue.next_request = Instant::now() + REQUEST_SPACING;
             let response = pending.bearer_auth(&self.token).send().await.map_err(|e| {
                 let message = if e.is_timeout() {
                     "hash server timed out"
@@ -63,11 +116,18 @@ impl Client {
                 };
                 (None, message.to_string())
             })?;
-            if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt < BUSY_RETRIES
-            {
-                attempt += 1;
-                tokio::time::sleep(BUSY_RETRY_DELAY).await;
-                continue;
+            if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                let delay = retry_after(&response)
+                    .unwrap_or_default()
+                    .max(queue.busy_delay);
+                queue.next_request = Instant::now() + delay;
+                queue.busy_delay = (queue.busy_delay * 2).min(MAX_BUSY_RETRY_DELAY);
+                if attempt < BUSY_RETRIES {
+                    attempt += 1;
+                    continue;
+                }
+            } else {
+                queue.busy_delay = BUSY_RETRY_DELAY;
             }
             break response;
         };

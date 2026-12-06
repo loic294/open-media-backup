@@ -1,8 +1,84 @@
-use super::service;
+use super::{service, Client, HashRequest, HashResponse};
 use crate::{
-    domain::{Destination, FileCopy, RemoteHash},
+    domain::{Destination, FileCopy, HashAlgo, RemoteHash},
+    store::HashServer,
     testing::{Fixture, HttpServer},
 };
+use axum::{response::IntoResponse, routing::post, Json, Router};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+use std::time::Duration;
+
+#[test]
+fn concurrent_clients_queue_hashes_instead_of_overloading_the_same_server() {
+    let active = Arc::new(AtomicUsize::new(0));
+    let rejected = Arc::new(AtomicUsize::new(0));
+    let counter = rejected.clone();
+    let server = HttpServer::start(Router::new().route(
+        "/v1/hash",
+        post(move || {
+            let active = active.clone();
+            let rejected = counter.clone();
+            async move {
+                if active.fetch_add(1, Ordering::SeqCst) != 0 {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    rejected.fetch_add(1, Ordering::SeqCst);
+                    return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                Json(HashResponse {
+                    hash: "0".repeat(64),
+                    size: 5,
+                    modified: None,
+                })
+                .into_response()
+            }
+        }),
+    ));
+    let clients: Vec<_> = (0..4)
+        .map(|_| {
+            Client::new(&HashServer {
+                address: server.address.clone(),
+                token: "token".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        })
+        .collect();
+    let barrier = Arc::new(std::sync::Barrier::new(clients.len()));
+    let tasks: Vec<_> = clients
+        .into_iter()
+        .map(|client| {
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                barrier.wait();
+                runtime.block_on(client.hash(
+                    &HashRequest {
+                        root: "a".repeat(64),
+                        rel_path: "image.jpg".into(),
+                        algo: HashAlgo::Blake3,
+                    },
+                    5,
+                ))
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.join().unwrap().unwrap();
+    }
+    assert_eq!(
+        rejected.load(Ordering::SeqCst),
+        0,
+        "desktop clients must not compete for the same server worker"
+    );
+}
 
 fn paired(fx: &Fixture, path: &std::path::Path) -> HttpServer {
     let id = crate::domain::new_id();
