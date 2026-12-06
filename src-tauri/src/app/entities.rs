@@ -172,7 +172,7 @@ pub fn apply_task_template(store: &Store, request: ApplyTaskTemplate) -> Result<
     let mut documents = Vec::new();
     match template.kind {
         TaskTemplateKind::Source => {
-            let mut position = store
+            let start_position = store
                 .list_by::<Source>("space_id", &request.space_id)
                 .map_err(|e| e.to_string())?
                 .iter()
@@ -180,7 +180,7 @@ pub fn apply_task_template(store: &Store, request: ApplyTaskTemplate) -> Result<
                 .max()
                 .unwrap_or(-1)
                 + 1;
-            for id in &template.task_ids {
+            for (position, id) in (start_position..).zip(&template.task_ids) {
                 let mut task = store
                     .get::<Source>(id)
                     .map_err(|e| e.to_string())?
@@ -192,14 +192,13 @@ pub fn apply_task_template(store: &Store, request: ApplyTaskTemplate) -> Result<
                 task.id = crate::domain::new_id();
                 task.space_id = request.space_id.clone();
                 task.position = position;
-                position += 1;
                 let value = serde_json::to_value(task).map_err(|e| e.to_string())?;
                 validate_save(store, "source", &value, &[], &[])?;
                 documents.push((EntityKind::Source, value));
             }
         }
         TaskTemplateKind::Destination => {
-            let mut position = store
+            let start_position = store
                 .list_by::<Destination>("space_id", &request.space_id)
                 .map_err(|e| e.to_string())?
                 .iter()
@@ -207,7 +206,7 @@ pub fn apply_task_template(store: &Store, request: ApplyTaskTemplate) -> Result<
                 .max()
                 .unwrap_or(-1)
                 + 1;
-            for id in &template.task_ids {
+            for (position, id) in (start_position..).zip(&template.task_ids) {
                 let mut task = store
                     .get::<Destination>(id)
                     .map_err(|e| e.to_string())?
@@ -219,7 +218,6 @@ pub fn apply_task_template(store: &Store, request: ApplyTaskTemplate) -> Result<
                 task.id = crate::domain::new_id();
                 task.space_id = request.space_id.clone();
                 task.position = position;
-                position += 1;
                 let value = serde_json::to_value(task).map_err(|e| e.to_string())?;
                 validate_save(store, "destination", &value, &[], &[])?;
                 documents.push((EntityKind::Destination, value));
