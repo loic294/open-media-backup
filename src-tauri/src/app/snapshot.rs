@@ -1,5 +1,7 @@
 use super::AppSettings;
-use crate::domain::{Computer, Destination, Device, DeviceMapping, Flow, Project, Source, Space};
+use crate::domain::{
+    Computer, Destination, Device, DeviceMapping, Flow, Project, Source, Space, TaskTemplate,
+};
 use crate::store::{Store, StoreResult};
 use serde::Serialize;
 
@@ -15,6 +17,7 @@ pub struct Snapshot {
     pub sources: Vec<Source>,
     pub destinations: Vec<Destination>,
     pub flows: Vec<Flow>,
+    pub task_templates: Vec<TaskTemplate>,
     pub settings: AppSettings,
 }
 
@@ -38,6 +41,7 @@ impl Snapshot {
             sources: store.list()?,
             destinations: store.list()?,
             flows: store.list()?,
+            task_templates: store.list()?,
             settings: AppSettings::load(store),
         })
     }

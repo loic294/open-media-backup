@@ -11,6 +11,7 @@ import "./preview-dialog";
 import "./media-browser-dialog";
 import "./project-dialog";
 import "./source-dialog";
+import "./task-templates-dialog";
 import "./space-dialog";
 import "./sync-dialog";
 import "./update-dialog";
@@ -34,6 +35,7 @@ const RENDERERS: { [T in DialogType]: Renderer<T> } = {
   "space-settings": (r) => html`<omb-space-dialog .request=${r}></omb-space-dialog>`,
   "source-settings": (r) => html`<omb-source-dialog .request=${r}></omb-source-dialog>`,
   "destination-settings": (r) => html`<omb-destination-dialog .request=${r}></omb-destination-dialog>`,
+  "task-templates": (r) => html`<omb-task-templates-dialog .request=${r}></omb-task-templates-dialog>`,
   "wipe-card": (r) => html`<omb-wipe-dialog .request=${r}></omb-wipe-dialog>`,
   "safe-copy": (r) => html`<omb-safe-copy-dialog .request=${r}></omb-safe-copy-dialog>`,
   preview: (r) => html`<omb-preview-dialog .request=${r}></omb-preview-dialog>`,

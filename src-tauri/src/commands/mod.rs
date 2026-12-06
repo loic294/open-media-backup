@@ -43,6 +43,7 @@ macro_rules! omb_handlers {
         tauri::generate_handler![
             $crate::commands::catalog::get_snapshot,
             $crate::commands::catalog::save_entity,
+            $crate::commands::catalog::apply_task_template,
             $crate::commands::catalog::delete_entity,
             $crate::commands::catalog::save_settings,
             $crate::commands::catalog::validate_app_path,

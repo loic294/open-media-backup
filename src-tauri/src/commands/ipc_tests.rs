@@ -86,6 +86,53 @@ fn write(root: &std::path::Path, rel: &str, bytes: &[u8]) {
 }
 
 #[test]
+fn task_template_ipc_persists_references_and_applies_latest_settings_atomically() {
+    use crate::store::VersionVector;
+    use tauri::Manager;
+    let ui = Ui::start();
+    let fx = crate::testing::Fixture::new();
+    let state = ui.webview.state::<super::Shared>();
+    state
+        .core
+        .store
+        .apply_remote(&fx.store.ops_since(&VersionVector::new(), 10000).unwrap())
+        .unwrap();
+    ui.save(
+        "task_template",
+        json!({
+            "id": "template", "name": "Camera", "kind": "source", "task_ids": ["src"]
+        }),
+    );
+    let mut source = fx.source.clone();
+    source.backup_name = "Latest backup name".into();
+    ui.save("source", serde_json::to_value(source).unwrap());
+    assert!(ui
+        .call(
+            "apply_task_template",
+            json!({"request": {
+                "template_id": "template", "space_id": "space", "device_ids": {}, "task_names": {}
+            }})
+        )
+        .is_err());
+    ui.ok(
+        "apply_task_template",
+        json!({"request": {
+            "template_id": "template", "space_id": "space",
+            "device_ids": {"card": "nas"}, "task_names": {"src": "Replacement"}
+        }}),
+    );
+    let snapshot = ui.ok("get_snapshot", json!({}));
+    assert_eq!(snapshot["task_templates"][0]["task_ids"], json!(["src"]));
+    let sources = snapshot["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 2);
+    let added = sources.iter().find(|task| task["id"] != "src").unwrap();
+    assert_eq!(added["device_id"], "nas");
+    assert_eq!(added["task_name"], "Replacement");
+    assert_eq!(added["backup_name"], "Latest backup name");
+    assert_eq!(snapshot["flows"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn connect_network_drive_ipc_requires_destination_id_and_rejects_unknown_destination() {
     let ui = Ui::start();
     assert!(ui

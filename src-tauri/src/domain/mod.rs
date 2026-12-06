@@ -7,6 +7,7 @@ mod project;
 mod rule;
 mod source;
 mod space;
+mod task_template;
 
 pub use device::{Computer, Device, DeviceKind, DeviceMapping, DeviceRole};
 pub use entity::{Entity, EntityKind};
@@ -17,6 +18,7 @@ pub use rule::{ConditionRuleKind, FileRule, PathRule, RuleAction, RuleExpr, Rule
 pub(crate) use source::validate_format_folder;
 pub use source::{ProjectScope, Source};
 pub use space::{HashAlgo, Space, VariableDef, VerifyMode};
+pub use task_template::{ApplyTaskTemplate, TaskTemplate, TaskTemplateKind};
 
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()

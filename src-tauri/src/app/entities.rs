@@ -1,5 +1,6 @@
 use crate::domain::{
-    Computer, Destination, Device, DeviceMapping, Entity, EntityKind, Flow, Project, Source, Space,
+    ApplyTaskTemplate, Computer, Destination, Device, DeviceMapping, Entity, EntityKind, Flow,
+    Project, Source, Space, TaskTemplate, TaskTemplateKind,
 };
 use crate::store::Store;
 use serde_json::Value;
@@ -99,10 +100,133 @@ pub fn save_entity(store: &Store, kind: &str, mut value: Value) -> Result<()> {
         EntityKind::Source => put::<Source>(store, value),
         EntityKind::Destination => put::<Destination>(store, value),
         EntityKind::Flow => put::<Flow>(store, value),
+        EntityKind::TaskTemplate => {
+            let template: TaskTemplate =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            validate_task_template(store, &template)?;
+            put::<TaskTemplate>(store, value)
+        }
         EntityKind::FileRecord | EntityKind::FileCopy | EntityKind::SafeCopyOverride => {
             Err("file catalog entries are read-only".into())
         }
     }
+}
+
+fn validate_task_template(store: &Store, template: &TaskTemplate) -> Result<()> {
+    if template.name.trim().is_empty() || template.task_ids.is_empty() {
+        return Err("A template needs a name and at least one task".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for id in &template.task_ids {
+        if !seen.insert(id) {
+            return Err("A template cannot reference the same task twice".into());
+        }
+        let valid = match template.kind {
+            TaskTemplateKind::Source => store
+                .get::<Source>(id)
+                .map_err(|e| e.to_string())?
+                .is_some(),
+            TaskTemplateKind::Destination => store
+                .get::<Destination>(id)
+                .map_err(|e| e.to_string())?
+                .is_some_and(|task| task.kind == crate::domain::DestinationKind::Folder),
+        };
+        if !valid {
+            return Err(format!(
+                "Template task {id} is missing or is not a device task"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve live references and insert all tasks in one transaction, without flows.
+pub fn apply_task_template(store: &Store, request: ApplyTaskTemplate) -> Result<()> {
+    let template = store
+        .get::<TaskTemplate>(&request.template_id)
+        .map_err(|e| e.to_string())?
+        .ok_or("Template no longer exists")?;
+    validate_task_template(store, &template)?;
+    if store
+        .get::<Space>(&request.space_id)
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        return Err("Target space no longer exists".into());
+    }
+    let replacement = |device_id: &str| -> Result<String> {
+        let id = request
+            .device_ids
+            .get(device_id)
+            .filter(|id| !id.is_empty())
+            .ok_or("Choose a replacement for every template device")?;
+        if store
+            .get::<Device>(id)
+            .map_err(|e| e.to_string())?
+            .is_none()
+        {
+            return Err("Selected device no longer exists".into());
+        }
+        Ok(id.clone())
+    };
+    let mut documents = Vec::new();
+    match template.kind {
+        TaskTemplateKind::Source => {
+            let mut position = store
+                .list_by::<Source>("space_id", &request.space_id)
+                .map_err(|e| e.to_string())?
+                .iter()
+                .map(|task| task.position)
+                .max()
+                .unwrap_or(-1)
+                + 1;
+            for id in &template.task_ids {
+                let mut task = store
+                    .get::<Source>(id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("Template source no longer exists")?;
+                task.device_id = replacement(&task.device_id)?;
+                if let Some(name) = request.task_names.get(id) {
+                    task.task_name = name.trim().to_string();
+                }
+                task.id = crate::domain::new_id();
+                task.space_id = request.space_id.clone();
+                task.position = position;
+                position += 1;
+                let value = serde_json::to_value(task).map_err(|e| e.to_string())?;
+                validate_save(store, "source", &value, &[], &[])?;
+                documents.push((EntityKind::Source, value));
+            }
+        }
+        TaskTemplateKind::Destination => {
+            let mut position = store
+                .list_by::<Destination>("space_id", &request.space_id)
+                .map_err(|e| e.to_string())?
+                .iter()
+                .map(|task| task.position)
+                .max()
+                .unwrap_or(-1)
+                + 1;
+            for id in &template.task_ids {
+                let mut task = store
+                    .get::<Destination>(id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("Template destination no longer exists")?;
+                task.device_id = replacement(&task.device_id)?;
+                if let Some(name) = request.task_names.get(id) {
+                    task.task_name = name.trim().to_string();
+                }
+                task.id = crate::domain::new_id();
+                task.space_id = request.space_id.clone();
+                task.position = position;
+                position += 1;
+                let value = serde_json::to_value(task).map_err(|e| e.to_string())?;
+                validate_save(store, "destination", &value, &[], &[])?;
+                documents.push((EntityKind::Destination, value));
+            }
+        }
+    }
+    store.put_batch(&documents).map_err(|e| e.to_string())
 }
 
 fn validate_save(
@@ -320,4 +444,137 @@ pub fn delete_entity(store: &Store, kind: &str, id: &str) -> Result<()> {
         _ => {}
     }
     store.delete(kind, id).map_err(err)
+}
+
+#[cfg(test)]
+mod task_template_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn template(
+        fx: &crate::testing::Fixture,
+        kind: TaskTemplateKind,
+        ids: &[&str],
+    ) -> TaskTemplate {
+        let template = TaskTemplate {
+            id: "template".into(),
+            name: "Kit".into(),
+            kind,
+            task_ids: ids.iter().map(|id| id.to_string()).collect(),
+        };
+        save_entity(
+            &fx.store,
+            "task_template",
+            serde_json::to_value(&template).unwrap(),
+        )
+        .unwrap();
+        template
+    }
+
+    fn request(fx: &crate::testing::Fixture) -> ApplyTaskTemplate {
+        ApplyTaskTemplate {
+            template_id: "template".into(),
+            space_id: fx.space.id.clone(),
+            device_ids: HashMap::from([
+                (fx.card.id.clone(), fx.nas.id.clone()),
+                (fx.nas.id.clone(), fx.card.id.clone()),
+            ]),
+            task_names: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn task_template_uses_live_settings_and_shared_devices_without_flows() {
+        let fx = crate::testing::Fixture::new();
+        let mut second = fx.source.clone();
+        second.id = "second".into();
+        second.task_name = "Original second".into();
+        fx.store.put(&second).unwrap();
+        let template = template(&fx, TaskTemplateKind::Source, &[&fx.source.id, &second.id]);
+        let mut updated = fx.source.clone();
+        updated.path_template = "New/DCIM".into();
+        updated.backup_name = "Backup".into();
+        updated.format_folders = vec!["DCIM/Photos".into()];
+        fx.store.put(&updated).unwrap();
+        let mut req = request(&fx);
+        req.task_names
+            .insert(updated.id.clone(), "  Renamed  ".into());
+        apply_task_template(&fx.store, req).unwrap();
+        let sources: Vec<Source> = fx.store.list().unwrap();
+        let clones: Vec<_> = sources
+            .iter()
+            .filter(|task| task.id != updated.id && task.id != second.id)
+            .collect();
+        assert_eq!(clones.len(), 2);
+        assert!(clones.iter().all(|task| task.device_id == fx.nas.id));
+        let renamed = clones
+            .iter()
+            .find(|task| task.task_name == "Renamed")
+            .unwrap();
+        assert_eq!(renamed.path_template, updated.path_template);
+        assert_eq!(renamed.backup_name, updated.backup_name);
+        assert_eq!(renamed.format_folders, updated.format_folders);
+        assert!(clones.iter().any(|task| task.task_name == second.task_name));
+        assert_ne!(clones[0].position, clones[1].position);
+        assert_eq!(fx.store.list::<Flow>().unwrap().len(), 1);
+        assert_eq!(
+            fx.store.get::<TaskTemplate>(&template.id).unwrap(),
+            Some(template)
+        );
+    }
+
+    #[test]
+    fn task_template_validation_failure_does_not_insert_partial_tasks() {
+        let fx = crate::testing::Fixture::new();
+        let mut second = fx.source.clone();
+        second.id = "second".into();
+        second.project_scope = crate::domain::ProjectScope::Selected {
+            project_ids: vec![fx.project.id.clone()],
+        };
+        fx.store.put(&second).unwrap();
+        template(&fx, TaskTemplateKind::Source, &[&fx.source.id, &second.id]);
+        let space = Space {
+            id: "other-space".into(),
+            ..fx.space.clone()
+        };
+        fx.store.put(&space).unwrap();
+        let mut req = request(&fx);
+        req.space_id = space.id;
+        assert!(apply_task_template(&fx.store, req)
+            .unwrap_err()
+            .contains("project"));
+        assert_eq!(fx.store.list::<Source>().unwrap().len(), 2);
+        delete_entity(&fx.store, "source", &fx.source.id).unwrap();
+        assert!(apply_task_template(&fx.store, request(&fx))
+            .unwrap_err()
+            .contains("missing"));
+        assert!(fx.store.get::<TaskTemplate>("template").unwrap().is_some());
+    }
+
+    #[test]
+    fn task_template_destination_preserves_settings_and_requires_existing_devices() {
+        let fx = crate::testing::Fixture::new();
+        template(&fx, TaskTemplateKind::Destination, &[&fx.destination.id]);
+        let mut req = request(&fx);
+        req.device_ids.insert(fx.nas.id.clone(), "missing".into());
+        assert!(apply_task_template(&fx.store, req).is_err());
+        assert_eq!(fx.store.list::<Destination>().unwrap().len(), 1);
+        let mut req = request(&fx);
+        req.task_names.insert(fx.destination.id.clone(), "".into());
+        apply_task_template(&fx.store, req).unwrap();
+        let mut clone = fx
+            .store
+            .list::<Destination>()
+            .unwrap()
+            .into_iter()
+            .find(|task| task.id != fx.destination.id)
+            .unwrap();
+        assert_eq!(clone.device_id, fx.card.id);
+        clone.id = fx.destination.id.clone();
+        clone.device_id = fx.destination.device_id.clone();
+        clone.position = fx.destination.position;
+        assert_eq!(clone, fx.destination);
+        delete_entity(&fx.store, "task_template", "template").unwrap();
+        assert_eq!(fx.store.list::<Destination>().unwrap().len(), 2);
+    }
 }

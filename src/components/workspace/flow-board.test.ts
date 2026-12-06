@@ -107,6 +107,21 @@ describe("flow board mounted device ordering", () => {
       ]);
     });
 
+    it("opens the corresponding template modal from each add dropdown", async () => {
+      await mount();
+      const open = vi.spyOn(store, "open").mockImplementation(() => {});
+      const options = [...board.querySelectorAll<HTMLDetailsElement>("details")].filter((menu) =>
+        menu.querySelector('summary[aria-label$=" options"]'),
+      );
+      expect(options).toHaveLength(2);
+      for (const [index, kind] of (["source", "destination"] as const).entries()) {
+        options[index].open = true;
+        options[index].querySelector("button")!.click();
+        expect(options[index].open).toBe(false);
+        expect(open).toHaveBeenLastCalledWith({ type: "task-templates", kind });
+      }
+    });
+
     it("filters each column by the same availability used by cards and keeps app destinations", async () => {
       await mount();
       await choose("Mounted devices", 0);

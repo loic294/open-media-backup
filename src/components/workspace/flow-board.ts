@@ -133,6 +133,28 @@ export class OmbFlowBoard extends OmbElement {
           <button class="btn btn-sm btn-outline border-base-300 gap-1.5 font-normal" @click=${add}>
             <omb-icon name="plus"></omb-icon>${addLabel}
           </button>
+          <details class="dropdown dropdown-end">
+            <summary
+              class="btn btn-sm btn-outline border-base-300 btn-square"
+              aria-label=${`${addLabel} options`}
+            >
+              <omb-icon name="chevron-down"></omb-icon>
+            </summary>
+            <ul
+              class="dropdown-content menu z-30 mt-1 w-52 rounded-box border border-base-300 bg-base-100 p-2 shadow-lg"
+            >
+              <li>
+                <button
+                  @click=${(event: Event) => {
+                    closeDropdown(event.currentTarget as Element);
+                    this.store.open({ type: "task-templates", kind: side });
+                  }}
+                >
+                  Create / use template
+                </button>
+              </li>
+            </ul>
+          </details>
         </div>
       </div>
     `;

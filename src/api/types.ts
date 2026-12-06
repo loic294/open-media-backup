@@ -13,7 +13,15 @@ export type RuleExpr =
   | { op: "and"; items: RuleExpr[] }
   | { op: "or"; items: RuleExpr[] };
 export type EntityKind =
-  "space" | "project" | "device" | "device_mapping" | "computer" | "source" | "destination" | "flow";
+  | "space"
+  | "project"
+  | "device"
+  | "device_mapping"
+  | "computer"
+  | "source"
+  | "destination"
+  | "flow"
+  | "task_template";
 export type RevealKind = "source" | "destination";
 
 export interface VariableDef {
@@ -211,6 +219,21 @@ export interface Flow {
   destination_id: string;
 }
 
+/** Live references, never a saved copy of task settings. */
+export interface TaskTemplate {
+  id: string;
+  name: string;
+  kind: "source" | "destination";
+  task_ids: string[];
+}
+
+export interface ApplyTaskTemplate {
+  template_id: string;
+  space_id: string;
+  device_ids: Record<string, string>;
+  task_names: Record<string, string>;
+}
+
 export type ThemePreference = "system" | "light" | "dark";
 export type PreviewAppMediaType = "photos" | "videos";
 
@@ -251,6 +274,8 @@ export interface Snapshot {
   sources: Source[];
   destinations: Destination[];
   flows: Flow[];
+  /** Missing on older snapshots means no templates. */
+  task_templates?: TaskTemplate[];
   settings: AppSettings;
 }
 

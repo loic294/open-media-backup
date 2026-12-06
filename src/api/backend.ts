@@ -5,6 +5,8 @@ import type {
   AnalysisJobsRequest,
   AnalysisSummary,
   AppSettings,
+  ApplyTaskTemplate,
+  TaskTemplate,
   ConflictDecision,
   Destination,
   Device,
@@ -49,6 +51,7 @@ export type EntityByKind = {
   source: Source;
   destination: Destination;
   flow: Flow;
+  task_template: TaskTemplate;
 };
 
 export interface BackendEvents {
@@ -69,6 +72,7 @@ export interface Backend {
   saveEntity<K extends EntityKind>(kind: K, entity: EntityByKind[K]): Promise<void>;
   deleteEntity(kind: EntityKind, id: string): Promise<void>;
   saveSettings(settings: AppSettings): Promise<void>;
+  applyTaskTemplate(request: ApplyTaskTemplate): Promise<void>;
 
   getProjectStatus(projectId: string): Promise<ProjectStatus>;
   getWorkspaceStatus(context: WorkspaceContext): Promise<WorkspaceStatus>;

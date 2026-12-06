@@ -37,6 +37,7 @@ const COLLECTION = {
   source: "sources",
   destination: "destinations",
   flow: "flows",
+  task_template: "task_templates",
 } as const satisfies Record<EntityKind, keyof Snapshot>;
 
 let autoUpdatePrompted = false;
@@ -242,7 +243,7 @@ export class AppStore extends EventTarget {
   async save<K extends EntityKind>(kind: K, entity: EntityByKind[K]): Promise<boolean> {
     if (this.snapshot) {
       const key = COLLECTION[kind];
-      const items = [...(this.snapshot[key] as { id: string }[])];
+      const items = [...((this.snapshot[key] ?? []) as { id: string }[])];
       const i = items.findIndex((e) => e.id === entity.id);
       if (i >= 0) items[i] = entity;
       else items.push(entity);
@@ -277,7 +278,7 @@ export class AppStore extends EventTarget {
     }
     if (this.snapshot) {
       const key = COLLECTION[kind];
-      const items = (this.snapshot[key] as { id: string }[]).filter((e) => e.id !== id);
+      const items = ((this.snapshot[key] ?? []) as { id: string }[]).filter((e) => e.id !== id);
       this.#set({ snapshot: { ...this.snapshot, [key]: items } });
     }
     await this.#guard(() => this.backend.deleteEntity(kind, id));

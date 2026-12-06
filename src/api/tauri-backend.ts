@@ -54,6 +54,7 @@ export const tauriBackend: Backend = {
     return snapshot;
   },
   saveEntity: (kind, entity) => invoke("save_entity", { kind, entity }),
+  applyTaskTemplate: (request) => invoke("apply_task_template", { request }),
   deleteEntity: (kind, id) => invoke("delete_entity", { kind, id }),
   saveSettings: async (settings) => {
     await invoke("save_settings", { settings });

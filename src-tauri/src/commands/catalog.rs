@@ -22,6 +22,14 @@ pub async fn save_entity(state: State<'_, Shared>, kind: String, entity: Value) 
 }
 
 #[tauri::command]
+pub async fn apply_task_template(
+    state: State<'_, Shared>,
+    request: crate::domain::ApplyTaskTemplate,
+) -> CmdResult<()> {
+    blocking(&state, move |s| s.core.apply_task_template(request)).await
+}
+
+#[tauri::command]
 pub async fn delete_entity(state: State<'_, Shared>, kind: String, id: String) -> CmdResult<()> {
     blocking(&state, move |s| s.core.delete_entity(&kind, &id)).await
 }

@@ -18,6 +18,7 @@ export type DialogRequest =
   | { type: "space-settings"; spaceId: string; focus?: "name" | "variables" }
   | { type: "source-settings"; sourceId: string | null; mountPath?: string }
   | { type: "destination-settings"; destinationId: string | null }
+  | { type: "task-templates"; kind: "source" | "destination" }
   | { type: "wipe-card"; sourceId: string }
   | { type: "safe-copy"; sourceId: string }
   | { type: "preview"; flowId: string | null; category?: "to_transfer" | "transferred" | "ignored" | "error" }

@@ -109,6 +109,13 @@ impl AppCore {
         Snapshot::load(&self.store).map_err(|e| e.to_string())
     }
 
+    pub fn apply_task_template(
+        &self,
+        request: crate::domain::ApplyTaskTemplate,
+    ) -> Result<(), String> {
+        entities::apply_task_template(&self.store, request)
+    }
+
     pub fn save_entity(&self, kind: &str, entity: Value) -> Result<(), String> {
         entities::save_entity(&self.store, kind, entity)
     }

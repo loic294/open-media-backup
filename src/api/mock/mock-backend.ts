@@ -26,6 +26,7 @@ import { manuallyWipedCounts } from "./manual-wipe";
 import { mockSafeCopyDetails } from "./safe-copies";
 import { MockHashServers } from "./hash-servers";
 import { formatFolderError } from "../../utils/format-folders";
+import { instantiateTaskTemplate, templateTasks } from "../../state/task-templates";
 
 const COLLECTION: Record<EntityKind, keyof Snapshot> = {
   space: "spaces",
@@ -36,6 +37,7 @@ const COLLECTION: Record<EntityKind, keyof Snapshot> = {
   source: "sources",
   destination: "destinations",
   flow: "flows",
+  task_template: "task_templates",
 };
 const AVG_FILE = 39_000_000;
 
@@ -63,6 +65,7 @@ export function createMockBackend(
   } = {},
 ): Backend {
   const snapshot = demoSnapshot();
+  snapshot.task_templates ??= [];
   const counts: Counts = structuredClone(demoCounts);
   const offline = new Set(demoOffline);
   const events = new Emitter();
@@ -381,6 +384,9 @@ export function createMockBackend(
   const backend: Backend = {
     getSnapshot: async () => structuredClone(snapshot),
     saveEntity: async (kind, entity) => {
+      if (kind === "task_template") {
+        templateTasks(snapshot, entity as import("../types").TaskTemplate);
+      }
       if (kind === "source" && "format_folders" in entity) {
         const error = formatFolderError(entity.format_folders ?? []);
         if (error) throw new Error(error);
@@ -473,6 +479,12 @@ export function createMockBackend(
     },
     saveSettings: async (settings) => {
       snapshot.settings = structuredClone(settings);
+    },
+    applyTaskTemplate: async (request) => {
+      const tasks = instantiateTaskTemplate(snapshot, request);
+      snapshot.sources.push(...tasks.sources);
+      snapshot.destinations.push(...tasks.destinations);
+      changed();
     },
     getProjectStatus: async (projectId) => mockStatus(snapshot, projectId, counts, offline, safeSkipCounts()),
     getWorkspaceStatus: async (context) => workspaceStatus(context),
