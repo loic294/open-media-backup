@@ -61,17 +61,18 @@ pub(crate) fn parse_volume_json(text: &str, fallback_path: &str) -> Option<Probe
             .filter(|s| !s.is_empty())
     };
     let get_u64 = |key: &str| value.get(key).and_then(Value::as_u64);
+    let removable = value
+        .get("Removable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Some(ProbeInfo {
         mount_path: get_str("MountPath").unwrap_or_else(|| fallback_path.to_string()),
         name: get_str("Name").unwrap_or_else(|| fallback_path.to_string()),
         volume_uuid: get_str("VolumeUuid"),
-        hw_serial: get_str("HwSerial"),
+        hw_serial: if removable { None } else { get_str("HwSerial") },
         total_bytes: get_u64("TotalBytes"),
         free_bytes: get_u64("FreeBytes"),
-        removable: value
-            .get("Removable")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        removable,
     })
 }
 
@@ -83,7 +84,19 @@ mod tests {
     fn parses_volume_json() {
         let got = parse_volume_json(r#"{"MountPath":"E:\\","Name":"CARD","VolumeUuid":"vol","HwSerial":"ser","TotalBytes":10,"FreeBytes":4,"Removable":true}"#, "E:\\").unwrap();
         assert_eq!(got.name, "CARD");
-        assert_eq!(got.hw_serial.as_deref(), Some("ser"));
+        assert_eq!(got.volume_uuid.as_deref(), Some("vol"));
+        assert_eq!(got.hw_serial, None);
         assert!(got.removable);
+    }
+
+    #[test]
+    fn fixed_disk_keeps_hardware_serial() {
+        let got = parse_volume_json(
+            r#"{"MountPath":"D:\\","Name":"Archive","VolumeUuid":"vol","HwSerial":"disk","Removable":false}"#,
+            "D:\\",
+        )
+        .unwrap();
+        assert_eq!(got.hw_serial.as_deref(), Some("disk"));
+        assert!(!got.removable);
     }
 }
