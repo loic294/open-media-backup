@@ -185,6 +185,7 @@ describe("device settings", () => {
     expect(store.snapshot!.sources).toEqual(before.sources);
     expect(store.snapshot!.destinations).toEqual(before.destinations);
     expect(store.snapshot!.mappings).toEqual(before.mappings);
+    expect(store.backend.relinkDevice).not.toHaveBeenCalled();
   });
 
   it("persists a separate format name and restores it when reopening the editor", async () => {
@@ -243,6 +244,100 @@ describe("device settings", () => {
     );
     expect(store.backend.relinkDevice).toHaveBeenCalledWith("hdd", "/Volumes/Untitled");
     expect(store.snapshot!.mappings).toEqual(expect.arrayContaining(before));
+  });
+
+  it("relinks a card explicitly selected at its existing location to recover missing identity", async () => {
+    const device = store.snapshot!.devices.find((d) => d.id === "card1")!;
+    device.volume_uuid = null;
+    device.hw_serial = null;
+    const mapping = store.snapshot!.mappings.find(
+      (m) => m.device_id === device.id && m.computer_id === store.snapshot!.computer.id,
+    )!;
+    const volume = store.volumes[0]!;
+    store.volumes = [
+      { ...volume, mount_path: mapping.root_path, volume_uuid: "recovered-card-uuid", device_id: null },
+    ];
+    const element = await editor(device.id);
+    expect(element.querySelector<HTMLInputElement>('input[type="radio"]')!.checked).toBe(false);
+    element.querySelector<HTMLInputElement>('input[type="radio"]')!.click();
+    await element.updateComplete;
+    await element.querySelector("omb-modal")!.updateComplete;
+    expect(element.textContent).toContain("Volume UUID: recovered-card-uuid");
+    button(element, "Save device").click();
+    await until(() => vi.mocked(store.backend.listVolumes).mock.calls.length > 0);
+
+    expect(store.backend.relinkDevice).toHaveBeenCalledWith(device.id, mapping.root_path);
+  });
+
+  it("relinks when the folder picker confirms the existing location", async () => {
+    const mapping = store.snapshot!.mappings.find(
+      (m) => m.device_id === "card1" && m.computer_id === store.snapshot!.computer.id,
+    )!;
+    vi.spyOn(store.backend, "pickFolder").mockResolvedValue(mapping.root_path);
+    const element = await editor("card1");
+    button(element, "Choose folder...").click();
+    await until(() => vi.mocked(store.backend.pickFolder).mock.calls.length > 0);
+    await element.updateComplete;
+    await element.querySelector("omb-modal")!.updateComplete;
+    button(element, "Save device").click();
+    await until(() => vi.mocked(store.backend.listVolumes).mock.calls.length > 0);
+
+    expect(store.backend.relinkDevice).toHaveBeenCalledWith("card1", mapping.root_path);
+  });
+
+  it("does not claim an unknown card at the saved path when saving metadata only", async () => {
+    const mapping = store.snapshot!.mappings.find(
+      (m) => m.device_id === "card1" && m.computer_id === store.snapshot!.computer.id,
+    )!;
+    store.volumes = [
+      { ...store.volumes[0]!, mount_path: mapping.root_path, volume_uuid: "different-card", device_id: null },
+    ];
+    const element = await editor("card1");
+    expect(element.querySelector<HTMLInputElement>('input[type="radio"]')!.checked).toBe(false);
+    expect(element.textContent).not.toContain("different-card");
+    await input(element, "Device description", "Keep identity");
+    button(element, "Save device").click();
+    await until(() => vi.mocked(store.backend.listVolumes).mock.calls.length > 0);
+
+    expect(store.backend.relinkDevice).not.toHaveBeenCalled();
+  });
+
+  it("refreshes detected hardware without discarding unsaved metadata", async () => {
+    const element = await editor("card1");
+    await input(element, "Device description", "Unsaved description");
+    store.snapshot = {
+      ...store.snapshot!,
+      devices: store.snapshot!.devices.map((d) =>
+        d.id === "card1" ? { ...d, volume_uuid: "refreshed-uuid" } : d,
+      ),
+    };
+    store.volumes = [];
+    store.dispatchEvent(new Event("change"));
+    await element.updateComplete;
+    await element.querySelector("omb-modal")!.updateComplete;
+
+    expect(element.textContent).toContain("Volume UUID: refreshed-uuid");
+    expect(element.querySelector<HTMLInputElement>('[aria-label="Device description"]')!.value).toBe(
+      "Unsaved description",
+    );
+  });
+
+  it("preserves known hardware when a recognized card's probe is incomplete, but not for a replacement", async () => {
+    store.snapshot!.devices.find((d) => d.id === "card1")!.volume_uuid = "known-card-uuid";
+    store.volumes = [{ ...store.volumes[0]!, volume_uuid: null }];
+    const element = await editor("card1");
+    expect(element.textContent).toContain("Volume UUID: known-card-uuid");
+
+    store.volumes = [{ ...store.volumes[0]!, device_id: null, matched_by: null }];
+    store.dispatchEvent(new Event("change"));
+    await element.updateComplete;
+    await element.querySelector("omb-modal")!.updateComplete;
+    element.querySelector<HTMLInputElement>('input[type="radio"]')!.click();
+    await element.updateComplete;
+    await element.querySelector("omb-modal")!.updateComplete;
+
+    expect(element.textContent).toContain("Volume UUID: Not detected");
+    expect(element.textContent).not.toContain("known-card-uuid");
   });
 
   it("canceling device edits does not save metadata or location", async () => {

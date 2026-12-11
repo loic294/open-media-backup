@@ -83,7 +83,7 @@ export class OmbDevicesSettings extends OmbElement {
                         <span class="font-semibold break-words">${d.name}</span>
                         ${
                           mountedDeviceIds.has(d.id)
-                            ? html`<span class="badge badge-sm">Mounted</span>`
+                            ? html`<span class="badge badge-sm badge-success">Mounted</span>`
                             : nothing
                         }
                       </div>

@@ -35,6 +35,9 @@ describe("device settings", () => {
     await settings.updateComplete;
 
     expect(settings.querySelector('[data-device-id="card1"] .badge')?.textContent).toBe("Mounted");
+    expect(
+      settings.querySelector('[data-device-id="card1"] .badge')?.classList.contains("badge-success"),
+    ).toBe(true);
     expect(settings.querySelectorAll(".badge")).toHaveLength(1);
     expect(settings.querySelector('[data-device-id="ssd"] .badge')).toBeNull();
     expect(settings.querySelector('[data-device-id="hdd"] .badge')).toBeNull();

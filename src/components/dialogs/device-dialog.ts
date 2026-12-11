@@ -13,6 +13,7 @@ export class OmbDeviceDialog extends DialogBase<Extract<DialogRequest, { type: "
   @state() private draft!: Device;
   @state() private path = "";
   @state() private busy = false;
+  @state() private locationSelected = false;
   private initialPath = "";
 
   override connectedCallback(): void {
@@ -27,7 +28,10 @@ export class OmbDeviceDialog extends DialogBase<Extract<DialogRequest, { type: "
   async #chooseFolder() {
     try {
       const path = await this.store.backend.pickFolder();
-      if (path) this.path = path;
+      if (path) {
+        this.path = path;
+        this.locationSelected = true;
+      }
     } catch (error) {
       this.store.toast("error", `Could not choose a device location: ${error}`);
     }
@@ -55,7 +59,7 @@ export class OmbDeviceDialog extends DialogBase<Extract<DialogRequest, { type: "
         await this.store.backend.registerDevice(this.path, device);
       } else {
         await this.store.backend.saveEntity("device", device);
-        if (this.path && this.path !== this.initialPath) {
+        if (this.path && (this.locationSelected || this.path !== this.initialPath)) {
           await this.store.backend.relinkDevice(device.id, this.path);
         }
       }
@@ -73,6 +77,16 @@ export class OmbDeviceDialog extends DialogBase<Extract<DialogRequest, { type: "
     const snapshot = this.store.snapshot;
     if (!snapshot || !this.draft) return nothing;
     const d = this.draft;
+    const current = snapshot.devices.find((device) => device.id === d.id) ?? d;
+    const volume = this.store.volumes.find(
+      (v) => v.mount_path === this.path && (v.device_id === d.id || this.locationSelected),
+    );
+    const savedHardware = !volume || volume.device_id === d.id ? current : undefined;
+    const hardware = {
+      hw_serial: volume?.hw_serial ?? savedHardware?.hw_serial ?? null,
+      volume_uuid: volume?.volume_uuid ?? savedHardware?.volume_uuid ?? null,
+      capacity_bytes: volume?.total_bytes ?? savedHardware?.capacity_bytes ?? null,
+    };
     const set = (patch: Partial<Device>) => (this.draft = { ...this.draft, ...patch });
     const elsewhere = snapshot.mappings.filter(
       (m) => m.device_id === d.id && m.computer_id !== snapshot.computer.id,
@@ -124,9 +138,10 @@ export class OmbDeviceDialog extends DialogBase<Extract<DialogRequest, { type: "
           <legend class="fieldset-legend">Location on ${snapshot.computer.name}</legend>
           ${deviceVolumes(
             this.store.volumes.filter((v) => !v.device_id || v.device_id === d.id),
-            this.path,
+            volume ? this.path : "",
             (v) => {
               this.path = v.mount_path;
+              this.locationSelected = true;
               if (!d.name.trim()) set({ name: v.name });
             },
             "omb-device-editor-volume",
@@ -138,7 +153,8 @@ export class OmbDeviceDialog extends DialogBase<Extract<DialogRequest, { type: "
             <span class="text-xs font-mono break-all">${this.path || "Not located on this computer"}</span>
           </div>
           <p class="label whitespace-normal">
-            Location is optional. Register an offline device now and locate it later.
+            Location is optional. Register an offline device now and locate it later. Select the volume again
+            and save to restore recognition after formatting, even if its location has not changed.
           </p>
           ${elsewhere.map((m) => html`<p class="text-xs text-base-content/60">On ${snapshot.computers.find((c) => c.id === m.computer_id)?.name ?? m.computer_id}: <span class="font-mono">${m.root_path}</span></p>`)}
         </fieldset>
@@ -146,10 +162,11 @@ export class OmbDeviceDialog extends DialogBase<Extract<DialogRequest, { type: "
           this.request.deviceId
             ? html` <section class="text-xs text-base-content/60 break-all">
                 <h4 class="font-medium mb-1">Detected hardware (read-only)</h4>
-                <div>Serial: ${d.hw_serial ?? "Not detected"}</div>
-                <div>Volume UUID: ${d.volume_uuid ?? "Not detected"}</div>
+                <div>Serial: ${hardware.hw_serial ?? "Not detected"}</div>
+                <div>Volume UUID: ${hardware.volume_uuid ?? "Not detected"}</div>
                 <div>
-                  Capacity: ${d.capacity_bytes === null ? "Not detected" : formatBytes(d.capacity_bytes)}
+                  Capacity:
+                  ${hardware.capacity_bytes === null ? "Not detected" : formatBytes(hardware.capacity_bytes)}
                 </div>
               </section>`
             : nothing
