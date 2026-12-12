@@ -304,6 +304,11 @@ npm run lint && npm run typecheck
 npx tauri build      # installers (.dmg / .msi / .exe)
 ```
 
+Workspace planning indexes recorded copies by file and device, including
+collision-renamed copies. Offline project matching must not search the entire
+catalog for every file/project pair. The `offline_workspace_status_does_not_rescan`
+Rust regression test exercises this with a large unrelated backup history.
+
 ### Keeping Rust/Tauri build output small
 
 Cargo keeps generated artifacts in `src-tauri/target` (or `CARGO_TARGET_DIR` if

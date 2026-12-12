@@ -29,6 +29,70 @@ fn status(fx: &Fixture) -> WorkspaceStatus {
 }
 
 #[test]
+fn offline_workspace_status_does_not_rescan_the_catalog_for_each_file() {
+    use crate::domain::{FileCopy, FileRecord};
+    use std::time::{Duration, Instant};
+
+    let fx = Fixture::new();
+    fx.unmount("card");
+    let mut destination = fx.destination.clone();
+    destination.path_template = "photo/{project_name}".into();
+    fx.store.put(&destination).unwrap();
+    let mut records = Vec::new();
+    let mut copies = Vec::new();
+    for i in 0..1_000 {
+        let id = format!("file-{i}");
+        let name = format!("{i}.JPG");
+        records.push(FileRecord {
+            id: id.clone(),
+            size: 1,
+            name: name.clone(),
+            ..Default::default()
+        });
+        for (device, path) in [
+            ("card", format!("DCIM/{name}")),
+            ("nas", format!("photo/Trip/Camera A Card 1/{name}")),
+        ] {
+            copies.push(FileCopy {
+                id: FileCopy::id_for(&id, device, &path),
+                file_id: id.clone(),
+                device_id: device.into(),
+                path,
+                ..Default::default()
+            });
+        }
+    }
+    // History on other devices must not multiply every project/path lookup.
+    for i in 0..100_000 {
+        copies.push(FileCopy {
+            id: format!("unrelated-{i}"),
+            file_id: format!("unrelated-{i}"),
+            device_id: "other-device".into(),
+            path: format!("archive/{i}.JPG"),
+            ..Default::default()
+        });
+    }
+    let catalog = Catalog::from_parts(records, copies, Vec::new());
+    let start = Instant::now();
+    let st = workspace_status(
+        &fx.store,
+        &fx.resolver,
+        &catalog,
+        &context(&fx),
+        &FailureMap::new(),
+    )
+    .unwrap();
+    let elapsed = start.elapsed();
+    eprintln!("Offline workspace status: {elapsed:?}");
+    assert_eq!(st.flows[0].transferred, 1_000);
+    assert_eq!(st.destinations[0].transferred, 1_000);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "Offline workspace status took {elapsed:?} for 1,000 files with 100,000 unrelated copies"
+    );
+}
+
+#[test]
 fn project_free_status_uses_the_space_wipe_policy() {
     let fx = without_projects();
     fx.write_card_file("DCIM/A.JPG", b"photo");
