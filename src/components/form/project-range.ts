@@ -2,6 +2,7 @@ import { html, nothing } from "lit";
 import type { Project, ProjectCaptureRange, ProjectGranularity } from "../../api/types";
 import { projectRanges, withProjectRanges } from "../../state/projects";
 import { formatProjectTime, localProjectRange, parseProjectTime } from "../../utils/project-time";
+import { plural } from "../../utils/format";
 
 export function projectRangeFields(
   project: Project,
@@ -20,6 +21,54 @@ export function projectRangeFields(
         },
       ];
   return html`<section class="flex flex-col gap-3">
+    ${
+      (project.clip_selections ?? []).length
+        ? html`<section class="flex flex-col gap-3" aria-label="Explicit clip selections">
+            <div>
+              <h4 class="font-medium">Clip selections</h4>
+              <p class="text-sm text-base-content/60">
+                Only these clips are assigned, even when other projects' dates overlap. Saving moves any
+                previous explicit assignment here. Removing a selection restores normal date-range matching.
+              </p>
+            </div>
+            ${(project.clip_selections ?? []).map((selection, index) => {
+              const times = selection.files
+                .map((file) => file.capture_time)
+                .filter((time): time is number => time != null);
+              const start = times.length ? new Date(Math.min(...times)).toLocaleString() : null;
+              const end = times.length ? new Date(Math.max(...times)).toLocaleString() : null;
+              return html`<section
+                class="rounded-field border border-base-300 p-3"
+                aria-label=${`Clip selection ${index + 1}`}
+              >
+                <div class="flex items-center justify-between gap-3">
+                  <h5 class="font-medium">
+                    Selection ${index + 1} · ${plural(selection.files.length, "clip")}
+                  </h5>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    aria-label=${`Remove clip selection ${index + 1}`}
+                    @click=${() =>
+                      change({
+                        ...project,
+                        clip_selections: project.clip_selections!.filter((_, i) => i !== index),
+                      })}
+                  >
+                    Remove
+                  </button>
+                </div>
+                <p class="text-sm text-base-content/60">
+                  ${start ? `${start} – ${end}` : "Capture dates unavailable"}
+                </p>
+                <ul class="mt-2 max-h-32 overflow-y-auto text-xs font-mono">
+                  ${selection.files.map((file) => html`<li class="break-all">${file.path}</li>`)}
+                </ul>
+              </section>`;
+            })}
+          </section>`
+        : nothing
+    }
     <div>
       <h4 class="font-medium">Capture-time ranges</h4>
       <p class="text-sm text-base-content/60">

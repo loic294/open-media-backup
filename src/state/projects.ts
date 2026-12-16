@@ -2,6 +2,7 @@ import type {
   Destination,
   Project,
   ProjectCaptureRange,
+  ProjectClip,
   ProjectGranularity,
   Snapshot,
   Source,
@@ -178,7 +179,65 @@ export function matchesCaptureTime(project: Project, time: number | null | undef
   return projectRanges(project).some((range) => rangeMatchesCaptureTime(range, time));
 }
 
+export function sameProjectClip(selected: ProjectClip, file: ProjectClip): boolean {
+  if (selected.file_id && file.file_id) return selected.file_id === file.file_id;
+  return (
+    selected.device_id === file.device_id &&
+    selected.path === file.path &&
+    selected.size === file.size &&
+    (selected.modified_ms == null || selected.modified_ms === file.modified_ms)
+  );
+}
+
+export function explicitlySelectsClip(project: Project, file: ProjectClip): boolean {
+  return (project.clip_selections ?? []).some((selection) =>
+    selection.files.some((selected) => sameProjectClip(selected, file)),
+  );
+}
+
+/** Saving an explicit selection moves those clips out of other projects' selections. */
+export function reassignProjectClips(projects: Project[], owner: Project): Project[] {
+  const files = (owner.clip_selections ?? []).flatMap((selection) => selection.files);
+  return projects.map((project) => {
+    if (
+      project.id === owner.id ||
+      !!project.global !== !!owner.global ||
+      (!owner.global && project.space_id !== owner.space_id) ||
+      !project.clip_selections?.length
+    )
+      return project;
+    return {
+      ...project,
+      clip_selections: project.clip_selections
+        .map((selection) => ({
+          ...selection,
+          files: selection.files.filter((file) => !files.some((selected) => sameProjectClip(selected, file))),
+        }))
+        .filter((selection) => selection.files.length),
+    };
+  });
+}
+
 export function validateProjectRanges(projects: Project[], allowOverlap = true): void {
+  for (const project of projects) {
+    for (const selection of project.clip_selections ?? []) {
+      if (!selection.files.length) throw new Error("A clip selection must contain files");
+      for (const file of selection.files) {
+        if (
+          !file.device_id ||
+          !file.path ||
+          !Number.isSafeInteger(file.size) ||
+          file.size < 0 ||
+          file.path.startsWith("/") ||
+          file.path.includes("\\") ||
+          file.path.split("/").some((part) => !part || part === "." || part === "..")
+        )
+          throw new Error("Invalid selected clip identity");
+        if (file.capture_time != null && !Number.isFinite(new Date(file.capture_time).getTime()))
+          throw new Error("Invalid selected clip capture time");
+      }
+    }
+  }
   const ranges = projects.map((project) =>
     projectRanges(project).map((range) => ({ range, bounds: projectRange(range) })),
   );
@@ -211,14 +270,17 @@ export function matchingProjects(
   snapshot: Snapshot,
   source: Source,
   captureTime: number | null | undefined,
+  file?: ProjectClip,
 ): Project[] {
   const scope = source.project_scope ?? { mode: "all" };
   if (scope.mode === "none") return [];
-  return projectsForSpace(snapshot, source.space_id).filter(
+  const projects = projectsForSpace(snapshot, source.space_id).filter((project) => !project.archived);
+  const owners = file ? projects.filter((project) => explicitlySelectsClip(project, file)) : [];
+  return (owners.length ? owners : projects).filter(
     (project) =>
       !project.archived &&
       (scope.mode === "all" || scope.project_ids.includes(project.id)) &&
-      matchesCaptureTime(project, captureTime),
+      (owners.length > 0 || matchesCaptureTime(project, captureTime)),
   );
 }
 

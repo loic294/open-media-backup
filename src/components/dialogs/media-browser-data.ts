@@ -1,4 +1,16 @@
-import type { CaptureTime, FileEntry } from "../../api/types";
+import type { CaptureTime, FileEntry, ProjectClip, Source } from "../../api/types";
+
+export function browserClip(source: Source, file: FileEntry): ProjectClip | undefined {
+  if (file.device_path == null) return undefined;
+  return {
+    device_id: source.device_id,
+    path: file.device_path,
+    size: file.size,
+    modified_ms: file.modified_ms,
+    file_id: file.file_id,
+    capture_time: captureTime(file),
+  };
+}
 
 export interface BrowserMedia {
   file: FileEntry;

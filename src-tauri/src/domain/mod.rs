@@ -13,7 +13,10 @@ pub use device::{Computer, Device, DeviceKind, DeviceMapping, DeviceRole};
 pub use entity::{Entity, EntityKind};
 pub use file::{FileCopy, FileRecord, SafeCopyOverride};
 pub use flow::{Destination, DestinationKind, Flow, RemoteHash};
-pub use project::{validate_project_ranges, Project, ProjectCaptureRange, ProjectGranularity};
+pub use project::{
+    validate_project_ranges, Project, ProjectCaptureRange, ProjectClip, ProjectClipSelection,
+    ProjectGranularity,
+};
 pub use rule::{ConditionRuleKind, FileRule, PathRule, RuleAction, RuleExpr, RuleSyntax};
 pub(crate) use source::validate_format_folder;
 pub use source::{ProjectScope, Source};

@@ -33,6 +33,46 @@ pub struct ProjectCaptureRange {
     pub range_is_exact: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectClip {
+    pub device_id: String,
+    /// Portable device-relative catalog path.
+    pub path: String,
+    pub size: u64,
+    #[serde(default)]
+    pub modified_ms: Option<i64>,
+    #[serde(default)]
+    pub file_id: Option<String>,
+    #[serde(default)]
+    pub capture_time: Option<i64>,
+}
+
+impl ProjectClip {
+    pub fn matches(
+        &self,
+        device_id: &str,
+        path: &str,
+        size: u64,
+        modified_ms: Option<i64>,
+        file_id: Option<&str>,
+    ) -> bool {
+        if let Some((selected, file)) = self.file_id.as_deref().zip(file_id) {
+            return selected == file;
+        }
+        self.device_id == device_id
+            && self.path == path
+            && self.size == size
+            && self
+                .modified_ms
+                .is_none_or(|time| Some(time) == modified_ms)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectClipSelection {
+    pub files: Vec<ProjectClip>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Project {
@@ -54,6 +94,7 @@ pub struct Project {
     /// Authoritative when present; None preserves legacy single-range matching.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capture_ranges: Option<Vec<ProjectCaptureRange>>,
+    pub clip_selections: Vec<ProjectClipSelection>,
     pub color: String,
 }
 impl_entity!(Project, Project);
@@ -72,6 +113,7 @@ impl Default for Project {
             granularity: ProjectGranularity::Minute,
             range_is_exact: false,
             capture_ranges: None,
+            clip_selections: Vec::new(),
             color: "#3b82f6".into(),
         }
     }
@@ -118,6 +160,22 @@ impl ProjectCaptureRange {
 }
 
 impl Project {
+    pub fn explicitly_selects_clip(
+        &self,
+        device_id: &str,
+        path: &str,
+        size: u64,
+        modified_ms: Option<i64>,
+        file_id: Option<&str>,
+    ) -> bool {
+        self.clip_selections.iter().any(|selection| {
+            selection
+                .files
+                .iter()
+                .any(|file| file.matches(device_id, path, size, modified_ms, file_id))
+        })
+    }
+
     pub fn belongs_to(&self, space: &super::Space) -> bool {
         if space.use_global_projects {
             self.global
@@ -156,6 +214,30 @@ impl Project {
 pub fn validate_project_ranges(projects: &[Project], allow_overlap: bool) -> Result<(), String> {
     for project in projects {
         project.capture_ranges()?;
+        for selection in &project.clip_selections {
+            if selection.files.is_empty() {
+                return Err("A clip selection must contain files".into());
+            }
+            for file in &selection.files {
+                if file.device_id.is_empty()
+                    || file.path.is_empty()
+                    || file.path.starts_with('/')
+                    || file.path.contains('\\')
+                    || file
+                        .path
+                        .split('/')
+                        .any(|part| part.is_empty() || part == "." || part == "..")
+                {
+                    return Err("Invalid selected clip identity".into());
+                }
+                if file
+                    .capture_time
+                    .is_some_and(|time| Utc.timestamp_millis_opt(time).single().is_none())
+                {
+                    return Err("Invalid selected clip capture time".into());
+                }
+            }
+        }
     }
     if allow_overlap {
         return Ok(());

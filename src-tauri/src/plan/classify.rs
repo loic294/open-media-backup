@@ -156,21 +156,42 @@ pub fn classify_files_with_capture_times(
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let capture_time = file_capture_times.first().copied();
-            let matches: Vec<_> = ctx
+            let owners: Vec<_> = ctx
                 .projects
                 .iter()
                 .filter(|project| {
                     !project.archived
+                        && project.explicitly_selects_clip(
+                            &ctx.source_device.id,
+                            &device_path,
+                            file.size,
+                            file.modified_ms,
+                            file_id.as_deref(),
+                        )
+                })
+                .collect();
+            let explicitly_selected = !owners.is_empty();
+            let candidates: Vec<_> = if explicitly_selected {
+                owners
+            } else {
+                ctx.projects.iter().collect()
+            };
+            let matches: Vec<_> = candidates
+                .into_iter()
+                .filter(|project| {
+                    !project.archived
                         && ctx.source.project_scope.allows(&project.id)
-                        && file_capture_times
-                            .iter()
-                            .any(|time| project.matches_capture_time(Some(*time)))
+                        && (explicitly_selected
+                            || file_capture_times
+                                .iter()
+                                .any(|time| project.matches_capture_time(Some(*time))))
                 })
                 .collect();
             // Offline sources have no readable capture time. Their projects are
             // inferred from where the catalog already recorded the file on this
             // destination, so earlier transfers still count as done.
-            let matches = if matches.is_empty() && ctx.source_root.is_none() {
+            let matches = if !explicitly_selected && matches.is_empty() && ctx.source_root.is_none()
+            {
                 file_id
                     .as_ref()
                     .filter(|id| catalog.has_copy_on(id, &ctx.dest_device.id))

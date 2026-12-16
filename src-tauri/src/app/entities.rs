@@ -51,6 +51,9 @@ pub fn save_entity(store: &Store, kind: &str, mut value: Value) -> Result<()> {
     } else if kind == "project" {
         let mut project: Project =
             serde_json::from_value(value.clone()).map_err(|e| format!("invalid project: {e}"))?;
+        if project.id.is_empty() {
+            return Err("entity id is required".into());
+        }
         let existing = store
             .get::<Project>(&project.id)
             .map_err(|e| e.to_string())?;
@@ -59,6 +62,32 @@ pub fn save_entity(store: &Store, kind: &str, mut value: Value) -> Result<()> {
             .map_err(|e| e.to_string())?;
         project.global |= existing.as_ref().is_some_and(|p| p.global)
             || origin.as_ref().is_some_and(|s| s.use_global_projects);
+        for mut other in store.list::<Project>().map_err(|e| e.to_string())? {
+            if other.id == project.id
+                || other.global != project.global
+                || (!project.global && other.space_id != project.space_id)
+            {
+                continue;
+            }
+            let previous = other.clip_selections.clone();
+            for selection in &mut other.clip_selections {
+                selection.files.retain(|file| {
+                    !project.explicitly_selects_clip(
+                        &file.device_id,
+                        &file.path,
+                        file.size,
+                        file.modified_ms,
+                        file.file_id.as_deref(),
+                    )
+                });
+            }
+            other
+                .clip_selections
+                .retain(|selection| !selection.files.is_empty());
+            if other.clip_selections != previous {
+                promoted.push(other);
+            }
+        }
         value = serde_json::to_value(project).map_err(|e| e.to_string())?;
     }
     if kind == "device" {
@@ -93,7 +122,16 @@ pub fn save_entity(store: &Store, kind: &str, mut value: Value) -> Result<()> {
             }
             store.put_batch(&documents).map_err(|e| e.to_string())
         }
-        EntityKind::Project => put::<Project>(store, value),
+        EntityKind::Project => {
+            let mut documents = vec![(EntityKind::Project, value)];
+            for project in promoted {
+                documents.push((
+                    EntityKind::Project,
+                    serde_json::to_value(project).map_err(|e| e.to_string())?,
+                ));
+            }
+            store.put_batch(&documents).map_err(|e| e.to_string())
+        }
         EntityKind::Device => put::<Device>(store, value),
         EntityKind::DeviceMapping => put::<DeviceMapping>(store, value),
         EntityKind::Computer => put::<Computer>(store, value),
@@ -306,7 +344,7 @@ fn validate_save(
         value.get("space_id")
     }
     .and_then(Value::as_str);
-    let global_change = !promoted.is_empty()
+    let global_change = promoted.iter().any(|project| project.global)
         || (kind == "project" && value.get("global").and_then(Value::as_bool) == Some(true));
     for space in spaces.iter().filter(|space| {
         (Some(space.id.as_str()) == space_id && !(kind == "project" && global_change))

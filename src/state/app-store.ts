@@ -20,7 +20,7 @@ import { debounce } from "../utils/debounce";
 import { applyTheme } from "../utils/theme";
 import type { DialogRequest } from "./dialogs";
 import { activeSpace } from "./selectors";
-import { validateProjectConfiguration } from "./projects";
+import { reassignProjectClips, validateProjectConfiguration } from "./projects";
 
 export interface Toast {
   id: number;
@@ -248,6 +248,9 @@ export class AppStore extends EventTarget {
       if (i >= 0) items[i] = entity;
       else items.push(entity);
       const candidate = { ...this.snapshot, [key]: items };
+      if (kind === "project" && "archived" in entity) {
+        candidate.projects = reassignProjectClips(candidate.projects, entity);
+      }
       if (
         kind === "space" ||
         kind === "project" ||

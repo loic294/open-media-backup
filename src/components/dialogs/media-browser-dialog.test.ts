@@ -17,6 +17,7 @@ import "../workspace/source-card";
 function file(path: string, time: number | null = null, projectId?: string): FileEntry {
   return {
     rel_path: path,
+    device_path: `DCIM/${path}`,
     abs_path: `/source/${path}`,
     name: path,
     size: 100,
@@ -215,6 +216,66 @@ describe("source media browser components", () => {
     await until(() => !!element.querySelector('button[aria-label^="Select"]'));
     return element;
   }
+
+  it.each([0, null])(
+    "opens an exact selection with capture time %s without including intervening clips",
+    async (capture) => {
+      vi.spyOn(store.backend, "listWorkspaceFiles").mockImplementation(async (req) =>
+        req.category === "to_transfer"
+          ? page([file("a", capture), file("b", 100), file("unknown")])
+          : page([]),
+      );
+      const element = await browser();
+      const menuAction = () =>
+        [...element.querySelectorAll<HTMLButtonElement>("button")].find(
+          (button) => button.textContent?.trim() === "Select only these clips",
+        )!;
+      expect(menuAction().disabled).toBe(true);
+      element.querySelector<HTMLButtonElement>('[aria-label="Select a"]')!.click();
+      await element.updateComplete;
+      await element.querySelector("omb-modal")!.updateComplete;
+      element
+        .querySelector<HTMLButtonElement>('[aria-label="Select unknown"]')!
+        .dispatchEvent(new MouseEvent("click", { ctrlKey: true, bubbles: true }));
+      const select = element.querySelector<HTMLSelectElement>(
+        '[aria-label="Project for selected capture range"]',
+      )!;
+      select.value = store.snapshot!.projects[0].id;
+      select.dispatchEvent(new Event("change"));
+      await element.updateComplete;
+      await element.querySelector("omb-modal")!.updateComplete;
+      menuAction().click();
+      await until(() => store.dialogs.some((dialog) => dialog.type === "project"));
+      expect(store.dialogs.at(-1)).toEqual({
+        type: "project",
+        projectId: store.snapshot!.projects[0].id,
+        clipSelection: {
+          files: [
+            expect.objectContaining({ device_id: "device", path: "DCIM/a", capture_time: capture }),
+            expect.objectContaining({ device_id: "device", path: "DCIM/unknown", capture_time: null }),
+          ],
+        },
+      });
+    },
+  );
+
+  it("shows only the explicit owner, including undated clips with stale route badges", async () => {
+    const dated = store.snapshot!.projects[0];
+    dated.range_is_exact = true;
+    const owner = newProject(store.snapshot!.spaces[0], "Exact owner");
+    owner.clip_selections = [{ files: [{ device_id: "device", path: "DCIM/unknown", size: 100 }] }];
+    store.snapshot!.projects.push(owner);
+    vi.spyOn(store.backend, "listWorkspaceFiles").mockResolvedValue(page([file("unknown", null, dated.id)]));
+    const element = await browser();
+    const badges = [...element.querySelectorAll(".badge")].map((badge) => badge.textContent?.trim());
+    expect(badges).toContain("Exact owner");
+    expect(badges).not.toContain(dated.name);
+    owner.clip_selections = [];
+    store.dispatchEvent(new Event("change"));
+    await element.updateComplete;
+    await element.querySelector("omb-modal")!.updateComplete;
+    expect(element.querySelector(".badge")).toBeNull();
+  });
 
   it("opens Browse media from the source card without changing card selection", async () => {
     const element = document.createElement("omb-source-card");

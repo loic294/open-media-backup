@@ -8,6 +8,7 @@ import {
   PROJECT_COLORS,
   projectRanges,
   projectsForSpace,
+  sameProjectClip,
   withProjectRanges,
 } from "../../state/projects";
 import { deviceById, mappingFor, spaceDestinations } from "../../state/selectors";
@@ -82,6 +83,23 @@ export class OmbProjectDialog extends DialogBase<Extract<DialogRequest, { type: 
     if (!existing) {
       this.draft.color = nextProjectColor(projectsForSpace(this.store.snapshot!, this.store.space!.id));
     }
+    if (this.request.clipSelection) {
+      const selection = this.request.clipSelection;
+      this.draft = {
+        ...this.draft,
+        clip_selections: [
+          ...(this.draft.clip_selections ?? [])
+            .map((previous) => ({
+              ...previous,
+              files: previous.files.filter(
+                (file) => !selection.files.some((selected) => sameProjectClip(selected, file)),
+              ),
+            }))
+            .filter((previous) => previous.files.length),
+          structuredClone(selection),
+        ],
+      };
+    }
     if (
       (!this.request.projectId || this.request.appendRange) &&
       "start_time" in this.request &&
@@ -114,9 +132,8 @@ export class OmbProjectDialog extends DialogBase<Extract<DialogRequest, { type: 
   }
 
   async #save() {
-    const previous = this.store.snapshot;
-    await this.store.save("project", { ...this.draft, name: this.draft.name.trim() });
-    if (this.store.snapshot === previous) return;
+    const saved = await this.store.save("project", { ...this.draft, name: this.draft.name.trim() });
+    if (!saved) return;
     this.dismiss();
   }
 

@@ -18,7 +18,11 @@ import { mockFiles } from "./files";
 import { mockStatus, mockWorkspaceStatus, type Counts } from "./status";
 import { demoSync } from "./sync";
 import { MockAnalysis } from "./analysis";
-import { applySpaceProjectMode, validateProjectConfiguration } from "../../state/projects";
+import {
+  applySpaceProjectMode,
+  reassignProjectClips,
+  validateProjectConfiguration,
+} from "../../state/projects";
 import { flowLabel } from "../../state/selectors";
 import { sanitizeBackupName, sourceBackupName } from "../../utils/names";
 import { expandTemplate, previewVars, templateVars } from "../../utils/template";
@@ -418,6 +422,9 @@ export function createMockBackend(
       const candidateIndex = candidateItems.findIndex((e) => e.id === entity.id);
       if (candidateIndex >= 0) candidateItems[candidateIndex] = savedEntity;
       else candidateItems.push(savedEntity);
+      if (kind === "project" && "archived" in savedEntity) {
+        candidate.projects = reassignProjectClips(candidate.projects, savedEntity);
+      }
       if (
         kind === "space" ||
         kind === "project" ||
@@ -572,6 +579,9 @@ export function createMockBackend(
         destination.kind === "app" || destination.preserve_file_structure !== false,
       );
       for (const file of page.items) {
+        file.device_path = [expandTemplate(source.path_template, vars), file.rel_path]
+          .filter(Boolean)
+          .join("/");
         file.project_id = project?.id ?? null;
         if (configError) {
           file.error = configError;

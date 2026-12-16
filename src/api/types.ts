@@ -64,6 +64,20 @@ export interface ProjectCaptureRange {
   range_is_exact?: boolean;
 }
 
+export interface ProjectClip {
+  device_id: string;
+  /** Portable path relative to the source device, not the source folder. */
+  path: string;
+  size: number;
+  modified_ms?: number | null;
+  file_id?: string | null;
+  capture_time?: number | null;
+}
+
+export interface ProjectClipSelection {
+  files: ProjectClip[];
+}
+
 export interface Project extends ProjectCaptureRange {
   id: string;
   space_id: string;
@@ -74,6 +88,7 @@ export interface Project extends ProjectCaptureRange {
   global?: boolean;
   /** Authoritative when present; otherwise use the legacy single-range fields. */
   capture_ranges?: ProjectCaptureRange[] | null;
+  clip_selections?: ProjectClipSelection[];
   color?: string;
 }
 
@@ -414,6 +429,10 @@ export interface FileEntry {
   rel_path: string;
   name: string;
   size: number;
+  /** Source identity used by explicit project selections, including offline listings. */
+  device_path?: string;
+  file_id?: string | null;
+  modified_ms?: number | null;
   media: MediaKind;
   abs_path: string | null;
   target_path: string | null;

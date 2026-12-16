@@ -81,6 +81,22 @@ project's existing ranges or settings. Review the range in the project dialog
 and save to apply it; cancel leaves the project unchanged. Files without a usable
 capture date are skipped. Source project scope still controls routing.
 
+Use the split button's dropdown **Select only these clips** to save an exclusive
+file selection instead of adding a date range. Only the selected files are
+assigned, including files without capture dates; files between their dates are
+not included. Other active projects in the same project list ignore those files
+even when their date ranges overlap. Selecting them for another project moves
+their explicit assignment when saved. Source scope still applies: excluding the
+owner does not reassign the clips to another project's dates.
+
+Project settings show each **Clip selection**, its capture-date span when known,
+and its file list. **Remove** and save to restore normal date-range matching;
+existing backups are not deleted. Selection identity uses portable device-relative
+paths, file sizes and recorded modification times, plus content IDs when already
+known, so same-named clips on other cards are not selected accidentally. Known
+content IDs also recognize cataloged copies on other devices. Selections persist
+and sync with the project.
+
 Project-tagged thumbnails have a thicker border in the first matching project's
 color, with filled project-color pills underneath and contrasting labels.
 Selected thumbnails retain the primary-colored selection ring.

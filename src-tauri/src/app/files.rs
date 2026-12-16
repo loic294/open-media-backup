@@ -59,6 +59,9 @@ pub struct FileEntry {
     pub rel_path: String,
     pub name: String,
     pub size: u64,
+    pub device_path: String,
+    pub file_id: Option<String>,
+    pub modified_ms: Option<i64>,
     pub media: MediaKind,
     pub abs_path: Option<String>,
     pub target_path: Option<String>,
@@ -186,6 +189,9 @@ pub fn list_workspace_files(
             .skip(req.offset)
             .take(req.limit.clamp(1, 1000))
             .map(|f| FileEntry {
+                device_path: ctx.source_device_path(&f.rel_path),
+                file_id: f.file_id,
+                modified_ms: f.modified_ms,
                 name: f
                     .rel_path
                     .rsplit('/')

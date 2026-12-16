@@ -115,6 +115,42 @@ describe("project dialog prefill", () => {
       }),
     );
   });
+
+  it("shows the exact clip selection range and removes it without changing dates until saved", async () => {
+    store.snapshot = demoSnapshot();
+    const project = store.snapshot.projects.find((item) => !item.archived)!;
+    const existing = structuredClone(project);
+    const selection = {
+      files: [
+        { device_id: "card", path: "DCIM/A.MP4", size: 10, capture_time: 0 },
+        { device_id: "card", path: "DCIM/C.MP4", size: 10, capture_time: 200 },
+      ],
+    };
+    dialog = new OmbProjectDialog();
+    dialog.request = { type: "project", projectId: project.id, clipSelection: selection };
+    document.body.append(dialog);
+    await dialog.updateComplete;
+    await dialog.querySelector("omb-modal")!.updateComplete;
+    const section = dialog.querySelector('[aria-label="Clip selection 1"]')!;
+    expect(section.textContent).toContain(new Date(0).toLocaleString());
+    expect(section.textContent).toContain(new Date(200).toLocaleString());
+    expect(section.textContent).toContain("DCIM/A.MP4");
+    expect(section.textContent).not.toContain("DCIM/B.MP4");
+    const save = vi.spyOn(store, "save").mockResolvedValue(false);
+    const saveButton = () =>
+      [...dialog!.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent?.trim() === "Save",
+      )!;
+    saveButton().click();
+    expect(save).toHaveBeenLastCalledWith("project", { ...existing, clip_selections: [selection] });
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Remove clip selection 1"]')!.click();
+    await dialog.updateComplete;
+    await dialog.querySelector("omb-modal")!.updateComplete;
+    expect(dialog.querySelector('[aria-label="Clip selection 1"]')).toBeNull();
+    saveButton().click();
+    expect(save).toHaveBeenLastCalledWith("project", { ...existing, clip_selections: [] });
+    expect(project).toEqual(existing);
+  });
 });
 
 describe("project dialog capture-time inputs", () => {

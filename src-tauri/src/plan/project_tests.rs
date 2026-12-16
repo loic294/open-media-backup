@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::{
-    validate_project_ranges, FileRule, HashAlgo, Project, ProjectCaptureRange, ProjectGranularity,
-    ProjectScope, RuleExpr, Source, Space,
+    validate_project_ranges, FileRule, HashAlgo, Project, ProjectCaptureRange, ProjectClip,
+    ProjectClipSelection, ProjectGranularity, ProjectScope, RuleExpr, Source, Space,
 };
 use crate::testing::Fixture;
 use chrono::{DateTime, Utc};
@@ -66,6 +66,125 @@ fn legacy_serialization_defaults_and_new_fields_round_trip() {
         serde_json::from_value::<Project>(serde_json::to_value(&p).unwrap()).unwrap(),
         p
     );
+}
+
+#[test]
+fn explicit_clips_override_dates_without_selecting_gaps_and_removal_restores_matching() {
+    let fx = Fixture::new();
+    for name in ["A.MP4", "B.MP4", "C.MP4", "UNKNOWN.MP4"] {
+        fx.write_card_file(&format!("DCIM/Trip A/{name}"), b"x");
+    }
+    let mut dated = project(
+        "dated",
+        "2026-01-01T00:00:00Z",
+        "2026-01-01T00:00:00Z",
+        ProjectGranularity::Day,
+    );
+    dated.values.insert("client".into(), "dates".into());
+    let mut owner = fx.project.clone();
+    owner.clip_selections = vec![ProjectClipSelection {
+        files: ["A.MP4", "C.MP4", "UNKNOWN.MP4"]
+            .map(|name| ProjectClip {
+                device_id: "card".into(),
+                path: format!("DCIM/Trip A/{name}"),
+                size: 1,
+                modified_ms: None,
+                file_id: None,
+                capture_time: None,
+            })
+            .into(),
+    }];
+    fx.store.put_all(&[dated.clone(), owner.clone()]).unwrap();
+    let mut destination = fx.destination.clone();
+    destination.path_template = "{project_name}".into();
+    destination.use_backup_marker = false;
+    destination.subfolder_per_source = false;
+    fx.store.put(&destination).unwrap();
+    let ctx = resolve_flow(&fx.store, &fx.resolver, "project", "flow").unwrap();
+    let catalog = Catalog::load(&fx.store).unwrap();
+    let files = source_files(ctx.source_root.as_deref(), "DCIM", "card", &catalog);
+    let captures = HashMap::from([
+        ("Trip A/A.MP4".into(), time("2026-01-01T01:00:00Z")),
+        ("Trip A/B.MP4".into(), time("2026-01-01T02:00:00Z")),
+        ("Trip A/C.MP4".into(), time("2026-01-01T03:00:00Z")),
+    ]);
+    let planned = classify_files_with_capture_times(&ctx, &catalog, files.clone(), &captures, None);
+    assert_eq!(planned.len(), 4);
+    for file in &planned {
+        let expected = if file.rel_path == "Trip A/B.MP4" {
+            "dated"
+        } else {
+            "project"
+        };
+        assert_eq!(file.project_id.as_deref(), Some(expected));
+        assert_eq!(file.category, Category::ToTransfer);
+        assert_eq!(
+            file.target_path,
+            Some(format!(
+                "{}/{path}",
+                if expected == "dated" { "dated" } else { "Trip" },
+                path = file.rel_path
+            ))
+        );
+    }
+    // Filtering out the owner must not let other projects steal the clips.
+    let mut scoped = ctx;
+    scoped.source.project_scope = ProjectScope::Selected {
+        project_ids: vec!["dated".into()],
+    };
+    let planned =
+        classify_files_with_capture_times(&scoped, &catalog, files.clone(), &captures, None);
+    assert!(planned
+        .iter()
+        .filter(|file| file.rel_path != "Trip A/B.MP4")
+        .all(|file| file.project_id.is_none() && file.category == Category::Ignored));
+    owner.clip_selections.clear();
+    fx.store.put(&owner).unwrap();
+    let ctx = resolve_flow(&fx.store, &fx.resolver, "project", "flow").unwrap();
+    let restored = classify_files_with_capture_times(&ctx, &catalog, files, &captures, None);
+    assert_eq!(
+        restored
+            .iter()
+            .filter(|file| file.project_id.as_deref() == Some("dated"))
+            .count(),
+        3
+    );
+    assert_eq!(
+        restored
+            .iter()
+            .find(|file| file.rel_path.ends_with("UNKNOWN.MP4"))
+            .unwrap()
+            .project_id,
+        None
+    );
+}
+
+#[test]
+fn selected_clip_identity_does_not_match_reused_names_or_other_devices() {
+    let file = ProjectClip {
+        device_id: "card".into(),
+        path: "DCIM/Trip A/Clip.MP4".into(),
+        size: 100,
+        modified_ms: Some(12),
+        file_id: None,
+        capture_time: None,
+    };
+    assert!(file.matches("card", &file.path, 100, Some(12), None));
+    for (device, path, size, modified) in [
+        ("other", file.path.as_str(), 100, Some(12)),
+        ("card", "DCIM/Trip A/clip.MP4", 100, Some(12)),
+        ("card", r"DCIM\Trip A\Clip.MP4", 100, Some(12)),
+        ("card", file.path.as_str(), 101, Some(12)),
+        ("card", file.path.as_str(), 100, Some(13)),
+    ] {
+        assert!(!file.matches(device, path, size, modified, None));
+    }
+    let hashed = ProjectClip {
+        file_id: Some("blake3:original".into()),
+        ..file
+    };
+    assert!(hashed.matches("backup", "Renamed.MP4", 100, None, Some("blake3:original")));
+    assert!(!hashed.matches("card", &hashed.path, 100, Some(12), Some("blake3:changed")));
 }
 
 #[test]
@@ -882,4 +1001,31 @@ fn offline_sources_infer_projects_from_existing_destination_copies() {
         new.ignore_reason.as_deref(),
         Some("Connect the source to match this file to a project")
     );
+    let owner = Project {
+        clip_selections: vec![ProjectClipSelection {
+            files: vec![ProjectClip {
+                device_id: "card".into(),
+                path: "DCIM/A.JPG".into(),
+                size: 1,
+                modified_ms: None,
+                file_id: Some(record("sent").id),
+                capture_time: None,
+            }],
+        }],
+        ..fx.project.clone()
+    };
+    fx.store.put(&owner).unwrap();
+    let mut ctx = resolve_flow(&fx.store, &fx.resolver, "project", "flow").unwrap();
+    let planned = classify_flow(&ctx, &catalog, None);
+    let selected = planned.iter().find(|f| f.rel_path == "A.JPG").unwrap();
+    assert_eq!(selected.project_id.as_deref(), Some("project"));
+    // The old project's existing backup must not override explicit ownership offline.
+    assert_eq!(selected.category, Category::ToTransfer);
+    ctx.source.project_scope = ProjectScope::Selected {
+        project_ids: vec!["a".into()],
+    };
+    let excluded = classify_flow(&ctx, &catalog, None);
+    let selected = excluded.iter().find(|f| f.rel_path == "A.JPG").unwrap();
+    assert_eq!(selected.project_id, None);
+    assert_eq!(selected.category, Category::Ignored);
 }

@@ -27,6 +27,65 @@ fn wait_idle(core: &AppCore) {
 }
 
 #[test]
+fn explicit_clip_reassignment_and_removal_persist_and_sync() {
+    use super::entities::save_entity;
+    use crate::domain::{Project, ProjectClip, ProjectClipSelection};
+    use crate::store::{Store, VersionVector};
+    let fx = Fixture::new();
+    let clip = |path: &str| ProjectClip {
+        device_id: "card".into(),
+        path: path.into(),
+        size: 100,
+        modified_ms: Some(12),
+        file_id: None,
+        capture_time: Some(0),
+    };
+    let a = clip("DCIM/Trip A/A.MP4");
+    let b = clip("DCIM/Trip A/B.MP4");
+    let old = Project {
+        clip_selections: vec![ProjectClipSelection {
+            files: vec![a.clone(), b.clone()],
+        }],
+        ..fx.project.clone()
+    };
+    save_entity(&fx.store, "project", serde_json::to_value(&old).unwrap()).unwrap();
+    let mut owner = Project {
+        id: "new".into(),
+        name: "New".into(),
+        clip_selections: vec![ProjectClipSelection { files: vec![a] }],
+        ..fx.project.clone()
+    };
+    save_entity(&fx.store, "project", serde_json::to_value(&owner).unwrap()).unwrap();
+    let updated = fx.store.get::<Project>(&old.id).unwrap().unwrap();
+    assert_eq!(updated.clip_selections[0].files, vec![b]);
+    assert_eq!(updated.capture_ranges, old.capture_ranges);
+    assert_eq!(fx.store.get::<Project>("new").unwrap().unwrap(), owner);
+    let peer = Store::open_in_memory().unwrap();
+    peer.apply_remote(
+        &fx.store
+            .ops_since(&VersionVector::default(), 10000)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(peer.get::<Project>(&old.id).unwrap(), Some(updated));
+    assert_eq!(peer.get::<Project>("new").unwrap(), Some(owner.clone()));
+    owner.clip_selections.clear();
+    save_entity(&fx.store, "project", serde_json::to_value(&owner).unwrap()).unwrap();
+    peer.apply_remote(
+        &fx.store
+            .ops_since(&peer.version_vector().unwrap(), 10000)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(peer
+        .get::<Project>("new")
+        .unwrap()
+        .unwrap()
+        .clip_selections
+        .is_empty());
+}
+
+#[test]
 fn global_project_transition_is_persistent_shared_and_syncs_without_demotion() {
     use super::entities::{delete_entity, save_entity};
     use crate::domain::{Project, ProjectScope, Space};

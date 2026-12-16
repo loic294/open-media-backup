@@ -6,14 +6,16 @@ import type { Project, Snapshot, Source, WorkspaceContext } from "../../api/type
 import type { DialogRequest } from "../../state/dialogs";
 import type { AppStore } from "../../state/app-store";
 import { selectMedia, type MediaSelection } from "../../state/media-selection";
-import { matchingProjects, projectsForSpace } from "../../state/projects";
+import { explicitlySelectsClip, matchingProjects, projectsForSpace } from "../../state/projects";
 import { deviceById, spaceProjects } from "../../state/selectors";
 import { sourceTaskName } from "../../utils/names";
 import { debounce } from "../../utils/debounce";
 import { openInAppLabel } from "../../utils/preview-apps";
 import { DialogBase } from "./dialog-base";
+import { closeDropdown } from "../ui/dropdown";
 import {
   captureLabel,
+  browserClip,
   captureTime,
   captureTimeMs,
   captureRange,
@@ -97,6 +99,7 @@ function paginationSignature(store: AppStore, sourceId: string): string {
             project.granularity ?? "minute",
             project.range_is_exact ?? false,
             project.capture_ranges ?? null,
+            project.clip_selections ?? [],
             project.name,
             project.values,
           ])
@@ -139,9 +142,17 @@ function projectBadgeStyle(project: Project): string {
 }
 
 function projectsForMedia(snapshot: Snapshot, source: Source, item: BrowserMedia): Project[] {
-  const matched = matchingProjects(snapshot, source, captureTime(item.file));
-  // Dated assets use current ranges, not route IDs cached before the project was edited.
-  if (captureTime(item.file) !== null && item.file.media !== "other") return matched;
+  const clip = browserClip(source, item.file);
+  const matched = matchingProjects(snapshot, source, captureTime(item.file), clip);
+  if (
+    clip &&
+    projectsForSpace(snapshot, source.space_id).some(
+      (project) => !project.archived && explicitlySelectsClip(project, clip),
+    )
+  )
+    return matched;
+  // Mounted assets use current selections/ranges, not routes cached before a project edit.
+  if (item.file.media !== "other" && (item.file.abs_path || captureTime(item.file) !== null)) return matched;
   // Sidecars can inherit multiple capture times; offline files may have only recorded route IDs.
   const matchedIds = new Set(matched.map((project) => project.id));
   const scope = source.project_scope ?? { mode: "all" };
@@ -379,7 +390,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
     this.#openFolder(parts.slice(0, -1).join("/"));
   }
 
-  async #createProjectFromSelection() {
+  async #createProjectFromSelection(onlySelected = false) {
     if (!this.selection.selected.size || this.creatingProject) return;
     const selected = this.items.filter((item) => this.selection.selected.has(item.file.rel_path));
     if (selected.length !== this.selection.selected.size) {
@@ -389,6 +400,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
 
     const targetProjectId = this.targetProjectId;
     const context = JSON.stringify(this.store.context);
+    const sourceSignature = this.#signature();
     this.creatingProject = true;
     this.selectionError = null;
     try {
@@ -411,7 +423,12 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
         times.push(...batch);
       }
       const range = captureRange(times);
-      if (!this.isConnected || JSON.stringify(this.store.context) !== context) return;
+      if (
+        !this.isConnected ||
+        JSON.stringify(this.store.context) !== context ||
+        this.#signature() !== sourceSignature
+      )
+        return;
       const snapshot = this.store.snapshot;
       const workspace = this.store.context;
       if (!snapshot || !workspace) return;
@@ -423,7 +440,7 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
           : item;
       });
       if (this.#cache) this.#cache.items = this.items;
-      if (!range) {
+      if (!onlySelected && !range) {
         this.selectionError = "None of the selected files have a capture date with a known timezone.";
         return;
       }
@@ -436,6 +453,27 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
         this.selectionError = "The selected project is no longer available. Choose another project.";
         return;
       }
+      if (onlySelected) {
+        const source = snapshot.sources.find((item) => item.id === this.request.sourceId);
+        if (!source) return;
+        const files = selected.map((item, index) => {
+          const clip = browserClip(source, item.file);
+          return clip ? { ...clip, capture_time: times[index] } : undefined;
+        });
+        if (files.some((file) => !file)) {
+          this.selectionError =
+            "Selected files are missing their source identity. Refresh media and try again.";
+          this.store.toast("error", this.selectionError);
+          return;
+        }
+        this.store.open({
+          type: "project",
+          projectId: targetProjectId || null,
+          clipSelection: { files: files.filter((file) => file !== undefined) },
+        });
+        return;
+      }
+      if (!range) return;
       this.store.open({
         type: "project",
         projectId: targetProjectId || null,
@@ -692,13 +730,43 @@ export class OmbMediaBrowserDialog extends DialogBase<Extract<DialogRequest, { t
         <option value="">New project</option>
         ${projects.map((project) => html`<option value=${project.id}>${project.name}</option>`)}
       </select>
-      <button
-        class="btn btn-primary"
-        ?disabled=${!this.selection.selected.size || this.creatingProject}
-        @click=${() => void this.#createProjectFromSelection()}
-      >
-        ${this.creatingProject ? "Reading capture times…" : this.targetProjectId ? "Add range to project" : "Create project from selection"}
-      </button>`;
+      <div class="join">
+        <button
+          class="btn btn-primary join-item"
+          ?disabled=${!this.selection.selected.size || this.creatingProject}
+          @click=${() => void this.#createProjectFromSelection()}
+        >
+          ${this.creatingProject ? "Reading capture times…" : this.targetProjectId ? "Add range to project" : "Create project from selection"}
+        </button>
+        <details class="dropdown dropdown-top dropdown-end">
+          <summary
+            class="btn btn-primary join-item border-l border-primary-content/20 ${!this.selection.selected.size || this.creatingProject ? "btn-disabled" : ""}"
+            aria-label="Project selection options"
+            aria-disabled=${!this.selection.selected.size || this.creatingProject}
+            tabindex=${!this.selection.selected.size || this.creatingProject ? -1 : 0}
+            @click=${(event: Event) => {
+              if (!this.selection.selected.size || this.creatingProject) event.preventDefault();
+            }}
+          >
+            <omb-icon name="chevron-down"></omb-icon>
+          </summary>
+          <ul
+            class="dropdown-content menu z-30 mb-2 w-64 rounded-box bg-base-100 shadow-lg border border-base-300 p-2"
+          >
+            <li>
+              <button
+                ?disabled=${!this.selection.selected.size || this.creatingProject}
+                @click=${(event: Event) => {
+                  closeDropdown(event.currentTarget as Element);
+                  void this.#createProjectFromSelection(true);
+                }}
+              >
+                Select only these clips
+              </button>
+            </li>
+          </ul>
+        </details>
+      </div>`;
     return html`<omb-modal
       size="xl"
       heading="Browse media"

@@ -14,6 +14,7 @@ export type DialogRequest =
       start_time?: number;
       end_time?: number;
       appendRange?: boolean;
+      clipSelection?: import("../api/types").ProjectClipSelection;
     }
   | { type: "space-settings"; spaceId: string; focus?: "name" | "variables" }
   | { type: "source-settings"; sourceId: string | null; mountPath?: string }

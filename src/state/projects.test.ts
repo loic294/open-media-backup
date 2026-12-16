@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Project } from "../api/types";
+import type { Project, ProjectClip } from "../api/types";
 import { demoSnapshot } from "../api/mock/data";
 import { createMockBackend } from "../api/mock/mock-backend";
 import { newProject, newSource, newSpace } from "./factories";
@@ -14,6 +14,7 @@ import {
   validateProjectRanges,
   validateSourceDestination,
   projectsForSpace,
+  sameProjectClip,
 } from "./projects";
 import { previewVars } from "../utils/template";
 import { spaceProjects } from "./selectors";
@@ -29,6 +30,80 @@ const range = (
   range_is_exact: false,
   start_time: time(start),
   end_time: time(end),
+});
+
+describe("explicit clip selections", () => {
+  const clip: ProjectClip = {
+    device_id: "card",
+    path: "DCIM/Trip A/Clip.MP4",
+    size: 100,
+    modified_ms: 12,
+    capture_time: 100,
+  };
+
+  it("overrides overlapping dates only for the selected file and respects source scope", () => {
+    const snapshot = demoSnapshot();
+    const space = snapshot.spaces[0];
+    const source = newSource(space.id, "card", 0);
+    const dated = { ...newProject(space, "Dated"), start_time: 0, end_time: 200 };
+    const owner = { ...newProject(space, "Clips"), clip_selections: [{ files: [clip] }] };
+    snapshot.projects = [dated, owner];
+    expect(matchingProjects(snapshot, source, 100, clip)).toEqual([owner]);
+    expect(matchingProjects(snapshot, source, null, clip)).toEqual([owner]);
+    expect(matchingProjects(snapshot, source, 100, { ...clip, path: "DCIM/Other.MP4" })).toEqual([dated]);
+    source.project_scope = { mode: "selected", project_ids: [dated.id] };
+    expect(matchingProjects(snapshot, source, 100, clip)).toEqual([]);
+    source.project_scope = { mode: "all" };
+    owner.clip_selections = [];
+    expect(matchingProjects(snapshot, source, 100, clip)).toEqual([dated]);
+  });
+
+  it("uses portable device identity or known content identity, not timestamps or filenames alone", () => {
+    expect(sameProjectClip(clip, { ...clip })).toBe(true);
+    for (const patch of [
+      { device_id: "other" },
+      { path: "DCIM/Trip A/clip.MP4" },
+      { path: "DCIM\\Trip A\\Clip.MP4" },
+      { size: 101 },
+      { modified_ms: 13 },
+    ]) {
+      expect(sameProjectClip(clip, { ...clip, ...patch })).toBe(false);
+    }
+    const hashed = { ...clip, file_id: "blake3:original" };
+    expect(
+      sameProjectClip(hashed, { ...clip, device_id: "backup", path: "Copy.MP4", file_id: hashed.file_id }),
+    ).toBe(true);
+    expect(sameProjectClip(hashed, { ...clip, file_id: "blake3:changed" })).toBe(false);
+  });
+
+  it("persists reassignment without changing date ranges or unrelated selections", async () => {
+    const backend = createMockBackend();
+    const snapshot = await backend.getSnapshot();
+    const space = snapshot.spaces[0];
+    const other = { ...clip, path: "DCIM/Other.MP4" };
+    const old = {
+      ...newProject(space, "Old"),
+      start_time: 0,
+      end_time: 200,
+      clip_selections: [{ files: [clip, other] }],
+    };
+    const owner = { ...newProject(space, "New"), clip_selections: [{ files: [clip] }] };
+    await backend.saveEntity("project", old);
+    await backend.saveEntity("project", owner);
+    const saved = await backend.getSnapshot();
+    expect(saved.projects.find((project) => project.id === old.id)).toEqual({
+      ...old,
+      clip_selections: [{ files: [other] }],
+    });
+    expect(saved.projects.find((project) => project.id === owner.id)?.clip_selections).toEqual(
+      owner.clip_selections,
+    );
+    await backend.saveEntity("project", { ...owner, clip_selections: [] });
+    const removed = await backend.getSnapshot();
+    expect(
+      matchingProjects(removed, newSource(space.id, "card", 0), 100, clip).map((project) => project.id),
+    ).toContain(old.id);
+  });
 });
 
 describe("global project modes", () => {
